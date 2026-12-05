@@ -71,3 +71,13 @@ def test_ingest_bixverse_refuses_bad_stores(tmp_path: Path) -> None:
     (tmp_path / "store" / "counts_cells.bin").rename(tmp_path / "store" / "counts.bxa")
     with pytest.raises(ValueError, match="restore"):
         ingest_bixverse(tmp_path / "store", tmp_path / "c", cells_per_shard=10)
+
+
+def test_ingest_bixverse_refuses_old_format(tmp_path: Path) -> None:
+    _store(tmp_path, np.ones(N_CELLS, dtype=bool))
+    with (tmp_path / "store" / "counts_cells.bin").open("r+b") as f:
+        f.seek(8)  # little-endian u32 format version
+        f.write((2).to_bytes(4, "little"))
+    with pytest.raises(ValueError, match="format v2"):
+        ingest_bixverse(tmp_path / "store", tmp_path / "exp", cells_per_shard=10)
+    assert not list((tmp_path / "exp").rglob("*.parquet"))

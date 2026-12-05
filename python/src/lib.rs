@@ -1,5 +1,6 @@
 //! Python bindings behind `bxatlas`.
 
+use bixverse_sc_data::errors::ScDataErrors;
 use bixverse_sc_data::h5::h5ad::parse_raw_slot;
 use bixverse_sc_data::h5::h5ad_frame::{ColumnData, read_h5ad_frame as read_frame};
 use bixverse_sc_data::prelude::{DataLayerReturn, ParallelSparseReader, SingleCellReading};
@@ -21,11 +22,18 @@ use std::path::PathBuf;
 ///
 /// ### Returns
 ///
-/// `ValueError` for bad arguments and indices, `RuntimeError` otherwise.
+/// `ValueError` for bad arguments and indices and for a store in an older or
+/// newer format, `RuntimeError` otherwise.
 fn to_py(e: BxAtlasError) -> PyErr {
     match e {
         BxAtlasError::InvalidArgument(_) | BxAtlasError::CellOutOfRange { .. } => {
             PyValueError::new_err(e.to_string())
+        }
+        BxAtlasError::ScData(ScDataErrors::FileVersionMismatch { expected, found }) => {
+            PyValueError::new_err(format!(
+                "store is format v{found}, this build reads v{expected}: \
+                 upgrade or regenerate it in bixverse"
+            ))
         }
         e => PyRuntimeError::new_err(e.to_string()),
     }

@@ -28,9 +28,9 @@ checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
 name = "ann-search-rs"
-version = "0.13.2"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d78439cd8dbb9160130929ed8e63d679df379f8a183fe0e75cae64b1b0f9534c"
+checksum = "d0f08391a3cde49e248d63ec2eb12c6fa3304ae5246f552b5ef0e13f07b67ca9"
 dependencies = [
  "document-features",
  "faer",
@@ -164,8 +164,9 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "bixverse-core"
-version = "0.13.1"
-source = "git+https://github.com/GregorLueg/bixverse-rs?branch=feat-gene-chunk-index#e4e4472b19f0bbaf842341b4bd2eeb8c6154c517"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec7875b3b0265afbb3741b4867df7d1b55d07912d6a5bad12fcabb3629aa2716"
 dependencies = [
  "ann-search-rs",
  "approx",
@@ -188,8 +189,9 @@ dependencies = [
 
 [[package]]
 name = "bixverse-methods"
-version = "0.13.1"
-source = "git+https://github.com/GregorLueg/bixverse-rs?branch=feat-gene-chunk-index#e4e4472b19f0bbaf842341b4bd2eeb8c6154c517"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f5b19db0784a53e3014ceb66a96026732c9e34036de78332fe3a41d8a1fdd4d"
 dependencies = [
  "ann-search-rs",
  "approx",
@@ -211,8 +213,9 @@ dependencies = [
 
 [[package]]
 name = "bixverse-sc"
-version = "0.13.1"
-source = "git+https://github.com/GregorLueg/bixverse-rs?branch=feat-gene-chunk-index#e4e4472b19f0bbaf842341b4bd2eeb8c6154c517"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af4d474090a8e9ca93d8014c738859c77f4cc8c81c8023603a4525559f9e8c66"
 dependencies = [
  "ann-search-rs",
  "approx",
@@ -236,8 +239,9 @@ dependencies = [
 
 [[package]]
 name = "bixverse-sc-data"
-version = "0.13.1"
-source = "git+https://github.com/GregorLueg/bixverse-rs?branch=feat-gene-chunk-index#e4e4472b19f0bbaf842341b4bd2eeb8c6154c517"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa294f1f8ab0d718fcf915488aecfb0a28ddeadafb58185410519235e58ee7cf"
 dependencies = [
  "approx",
  "bincode",
@@ -271,8 +275,9 @@ dependencies = [
 
 [[package]]
 name = "bixverse-sparse"
-version = "0.13.1"
-source = "git+https://github.com/GregorLueg/bixverse-rs?branch=feat-gene-chunk-index#e4e4472b19f0bbaf842341b4bd2eeb8c6154c517"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c8c3bfbf275ee1180b936e0993c6ad4fdf8c175fd17c6fd509ea90e9494fe68f"
 dependencies = [
  "bincode",
  "num-traits",
@@ -739,9 +744,9 @@ checksum = "e1d926b4d407d372f141f93bb444696142c29d32962ccbd3531117cf3aa0bfa9"
 
 [[package]]
 name = "edge-rs"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c42027aefa083ed0f4c0b25102eceda08dd29b56e271f497d0e40577e83355c"
+checksum = "ca64c5d4ad2c2543a8cdabb0ff2bc9803a47bd39970ccc094cf08bfdd8a29958"
 dependencies = [
  "faer",
  "faer-traits",
@@ -1600,7 +1605,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

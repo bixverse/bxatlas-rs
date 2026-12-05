@@ -10,7 +10,7 @@
 //! runtime drives the requests.
 
 use bixverse_sc_data::prelude::*;
-use bixverse_sc_data::store::chunk_index::CellChunkIndex;
+use bixverse_sc_data::store::chunk_index::StoreChunkIndex;
 use bixverse_sc_data::store::reader::StoreDims;
 use bixverse_sc_data::store::v5::V5_HEADER_LEN;
 use bytes::Bytes;
@@ -108,9 +108,9 @@ pub struct Experiment {
     /// The parsed manifest.
     manifest: Manifest,
     /// Chunk offsets per shard of the `rna` measurement, filled on first use.
-    shards: Vec<OnceLock<CellChunkIndex>>,
+    shards: Vec<OnceLock<StoreChunkIndex>>,
     /// Chunk offsets of the gene store, filled on first use.
-    genes: OnceLock<CellChunkIndex>,
+    genes: OnceLock<StoreChunkIndex>,
     /// Gene chunks fetched ahead of the next read: the genes and the pending
     /// fetch, see [`Self::read_gene_chunks`].
     readahead: Mutex<Option<GeneReadahead>>,
@@ -301,7 +301,7 @@ impl Experiment {
     /// `Ok(())` once all are loaded.
     fn load_indices(&self, shards: impl Iterator<Item = usize>) -> Result<(), BxAtlasError> {
         let missing: Vec<usize> = shards.filter(|&s| self.shards[s].get().is_none()).collect();
-        let loaded: Vec<(usize, CellChunkIndex)> = self.rt.block_on(
+        let loaded: Vec<(usize, StoreChunkIndex)> = self.rt.block_on(
             stream::iter(missing.into_iter().map(|s| self.fetch_index(s)))
                 .buffer_unordered(SHARD_CONCURRENCY)
                 .try_collect(),
@@ -325,7 +325,7 @@ impl Experiment {
     /// ### Returns
     ///
     /// The shard id and its chunk index.
-    async fn fetch_index(&self, s: usize) -> Result<(usize, CellChunkIndex), BxAtlasError> {
+    async fn fetch_index(&self, s: usize) -> Result<(usize, StoreChunkIndex), BxAtlasError> {
         let shard = &self.manifest.measurement(RNA)?.shards[s];
         let index = self
             .fetch_header_tail(&shard.path, shard.tail_start, shard.size)
@@ -349,13 +349,13 @@ impl Experiment {
         rel: &str,
         tail_start: u64,
         size: u64,
-    ) -> Result<CellChunkIndex, BxAtlasError> {
+    ) -> Result<StoreChunkIndex, BxAtlasError> {
         let path = object_path(&self.root, rel)?;
         let (head, tail) = futures::try_join!(
             self.counted_get_range(&path, 0..V5_HEADER_LEN as u64),
             self.counted_get_range(&path, tail_start..size),
         )?;
-        Ok(CellChunkIndex::from_header_tail(&head, &tail, tail_start)?)
+        Ok(StoreChunkIndex::from_header_tail(&head, &tail, tail_start)?)
     }
 
     /// Read genes from the gene-major copy into one CSC matrix.
@@ -430,7 +430,7 @@ impl Experiment {
         &self,
         genes: &[usize],
         next: &[usize],
-    ) -> Result<(&CellChunkIndex, Vec<Bytes>), BxAtlasError> {
+    ) -> Result<(&StoreChunkIndex, Vec<Bytes>), BxAtlasError> {
         let ms = self.manifest.measurement(RNA)?;
         let Some(store) = ms.genes.as_ref() else {
             return Err(BxAtlasError::InvalidArgument(
@@ -546,7 +546,7 @@ impl Experiment {
     /// ### Returns
     ///
     /// The index.
-    fn index(&self, s: usize) -> &CellChunkIndex {
+    fn index(&self, s: usize) -> &StoreChunkIndex {
         self.shards[s].get().expect("shard index loaded before use")
     }
 }
@@ -575,7 +575,7 @@ where
     let mut data_2 = has_norm.then(Vec::new);
     let mut indices = Vec::new();
     let mut indptr = Vec::with_capacity(rows.len() + 1);
-    indptr.push(0u32);
+    indptr.push(0u64);
     for &(part, row) in rows {
         let p = &parts[part];
         let span = p.indptr[row] as usize..p.indptr[row + 1] as usize;
@@ -586,7 +586,7 @@ where
             out.extend_from_slice(&src[span.clone()]);
         }
         indices.extend_from_slice(&p.indices[span]);
-        indptr.push(indices.len() as u32);
+        indptr.push(indices.len() as u64);
     }
     CompressedSparseData2 {
         data,

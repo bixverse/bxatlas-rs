@@ -36,7 +36,7 @@ fn to_py(e: BxAtlasError) -> PyErr {
 type SparseParts<'py> = (
     Bound<'py, PyArray1<u32>>,
     Bound<'py, PyArray1<u32>>,
-    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<u64>>,
     (usize, usize),
 );
 

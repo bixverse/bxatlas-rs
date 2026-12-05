@@ -141,6 +141,7 @@ class Atlas:
             .to_numpy()
             for v in vars_
         ]
+        self._obs_xxh3 = [m["obs"]["xxh3"] for m in manifests]
         n_cells = [m["n_cells"] for m in manifests]
         self._offsets = np.concatenate([[0], np.cumsum(n_cells, dtype=np.int64)])
         self._inner = _Atlas(
@@ -172,12 +173,13 @@ class Atlas:
     @property
     @beartype
     def experiments(self) -> pl.DataFrame:
-        """One row per experiment: `url`, `n_cells`, `first_cell`."""
+        """One row per experiment: `url`, `n_cells`, `first_cell`, `obs_xxh3`."""
         return pl.DataFrame(
             {
                 "url": self._urls,
                 "n_cells": np.diff(self._offsets),
                 "first_cell": self._offsets[:-1],
+                "obs_xxh3": self._obs_xxh3,
             }
         )
 
@@ -407,6 +409,10 @@ def ingest_h5ad(
                     .to_numpy()
                     .astype(np.int64)
                 )
+        if cells is not None and not np.array_equal(
+            np.sort(cells), np.arange(obs.height)
+        ):
+            raise ValueError("cell_order is not a permutation of the h5ad rows")
         # the manifest hashes both tables, so they go first
         (obs if cells is None else obs[cells]).write_parquet(out / OBS_FILE)
         (var if gene_order is None else var[gene_order]).write_parquet(out / VAR_FILE)

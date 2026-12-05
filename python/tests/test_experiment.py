@@ -135,3 +135,11 @@ def test_cell_order_rejects_bad_input(tmp_path: Path) -> None:
             cells_per_shard=10,
             cell_order=np.zeros(N_CELLS, dtype=np.int64),
         )
+    with pytest.raises(ValueError, match="permutation"):
+        bxatlas.ingest_h5ad(
+            tmp_path / "in.h5ad",
+            tmp_path / "d",
+            cells_per_shard=10,
+            cell_order=np.arange(1, N_CELLS + 1),
+        )
+    assert not list((tmp_path / "d").rglob("*.parquet"))

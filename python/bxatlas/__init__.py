@@ -372,51 +372,110 @@ def ingest_h5ad(
     out = Path(out_dir)
     obs = _h5ad_frame(h5ad, "obs", "cell_id")
     var = _h5ad_frame(h5ad, "var", "var_index")
-    source = "var_index" if gene_id_column is None else gene_id_column
+    var, gene_order = _gene_table(
+        var, "var_index" if gene_id_column is None else gene_id_column
+    )
+    out.joinpath(VAR_FILE).parent.mkdir(parents=True, exist_ok=True)
+    tmp = out / ".ingest.bx"
+    _h5ad_to_store(h5ad, tmp, raw_slot)
+    try:
+        return _ingest(
+            tmp,
+            out,
+            obs,
+            var,
+            gene_order,
+            cells_per_shard,
+            cell_order,
+            n_clusters,
+            seed,
+        )
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@beartype
+def _gene_table(
+    var: pl.DataFrame, source: str
+) -> tuple[pl.DataFrame, np.ndarray | None]:
+    """Var with `gene_id` (unversioned) first, and the order that sorts it.
+
+    The order is `None` when var is sorted already, which skips a reorder pass.
+
+    Raises:
+        ValueError: If `source` is not a string column, or its ids are missing
+            or not unique once the version is stripped.
+    """
     if source not in var.columns or var[source].dtype != pl.String:
         raise ValueError(f"var has no string column '{source}' for the gene ids")
     gene_id = var[source].str.replace(ENSEMBL_VERSION, "${1}").alias("gene_id")
     if gene_id.null_count() or gene_id.n_unique() != var.height:
         raise ValueError(f"gene ids in '{source}' are missing or not unique")
     var = var.select(gene_id, pl.exclude("gene_id"))
-
     gene_order = var["gene_id"].arg_sort().to_numpy().astype(np.int64)
-    # an already sorted var skips the reorder pass
     if np.all(gene_order == np.arange(gene_order.size)):
-        gene_order = None
-    out.joinpath(VAR_FILE).parent.mkdir(parents=True, exist_ok=True)
-    tmp = out / ".ingest.bx"
-    _h5ad_to_store(h5ad, tmp, raw_slot)
-    try:
-        # the array case goes first: `== "auto"` on an array is elementwise
-        match cell_order:
-            case np.ndarray():
-                cells = cell_order.astype(np.int64)
-            case None:
-                cells = None
-            case "auto":
-                cells = _auto_cell_order(tmp, n_clusters, seed).astype(np.int64)
-            case str():
-                raise ValueError("pass sort columns as a list, e.g. ['cell_type']")
-            case _:
-                missing = [c for c in cell_order if c not in obs.columns]
-                if missing:
-                    raise ValueError(f"obs has no columns {missing}")
-                cols = list(cell_order)
-                cells = (
-                    obs.with_row_index("_row")
-                    .sort(cols, nulls_last=True, maintain_order=True)["_row"]
-                    .to_numpy()
-                    .astype(np.int64)
-                )
-        if cells is not None and not np.array_equal(
-            np.sort(cells), np.arange(obs.height)
-        ):
-            raise ValueError("cell_order is not a permutation of the h5ad rows")
-        # the manifest hashes both tables, so they go first
-        (obs if cells is None else obs[cells]).write_parquet(out / OBS_FILE)
-        (var if gene_order is None else var[gene_order]).write_parquet(out / VAR_FILE)
-        manifest = _ingest_store(tmp, out, cells_per_shard, cells, gene_order)
-    finally:
-        tmp.unlink(missing_ok=True)
-    return json.loads(manifest)
+        return var, None
+    return var, gene_order
+
+
+@beartype
+def _ingest(
+    src: Path,
+    out: Path,
+    obs: pl.DataFrame,
+    var: pl.DataFrame,
+    gene_order: np.ndarray | None,
+    cells_per_shard: int,
+    cell_order: Literal["auto"] | Sequence[str] | np.ndarray | None,
+    n_clusters: int | None,
+    seed: int,
+    keep: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Order the cells, write obs and var, then the counts from a local store.
+
+    Args:
+        src: Cell-based v5 store with the counts.
+        out: Experiment directory.
+        obs: One row per stored cell; with `keep`, per kept cell.
+        var: From `_gene_table`, in store gene order.
+        gene_order: From `_gene_table`.
+        cells_per_shard: Cells per shard.
+        cell_order: As in `ingest_h5ad`; an array indexes the rows of `obs`.
+        n_clusters: k-means centroids for `"auto"`.
+        seed: Seed for `"auto"`.
+        keep: Sorted store cells to keep, row `i` of `obs` is store cell
+            `keep[i]`. `None` keeps every cell.
+
+    Returns:
+        The manifest.
+    """
+    # the array case goes first: `== "auto"` on an array is elementwise
+    match cell_order:
+        case np.ndarray():
+            cells = cell_order.astype(np.int64)
+        case None:
+            cells = None
+        case "auto":
+            cells = _auto_cell_order(src, n_clusters, seed).astype(np.int64)
+            if keep is not None:
+                # clusters come from every store cell; keep the order of the kept
+                cells = np.searchsorted(keep, cells[np.isin(cells, keep)])
+        case str():
+            raise ValueError("pass sort columns as a list, e.g. ['cell_type']")
+        case _:
+            missing = [c for c in cell_order if c not in obs.columns]
+            if missing:
+                raise ValueError(f"obs has no columns {missing}")
+            cells = (
+                obs.with_row_index("_row")
+                .sort(list(cell_order), nulls_last=True, maintain_order=True)["_row"]
+                .to_numpy()
+                .astype(np.int64)
+            )
+    if cells is not None and not np.array_equal(np.sort(cells), np.arange(obs.height)):
+        raise ValueError("cell_order is not a permutation of the obs rows")
+    store_cells = cells if keep is None else (keep if cells is None else keep[cells])
+    # the manifest hashes both tables, so they go first
+    (obs if cells is None else obs[cells]).write_parquet(out / OBS_FILE)
+    (var if gene_order is None else var[gene_order]).write_parquet(out / VAR_FILE)
+    return json.loads(_ingest_store(src, out, cells_per_shard, store_cells, gene_order))

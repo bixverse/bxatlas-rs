@@ -47,8 +47,8 @@ const PERMUTE_BATCH: usize = 10_000;
 /// * `src` - A cell-based v5 store
 /// * `out_dir` - Experiment directory, created if missing
 /// * `cells_per_shard` - Cells per shard; the last shard may hold fewer
-/// * `cell_order` - Source cell of every experiment cell, a permutation of the
-///   source cells, or `None` to keep the source order
+/// * `cell_order` - Source cell of every experiment cell, distinct; source
+///   cells left out are dropped. `None` keeps every cell in source order
 /// * `gene_order` - Source gene of every experiment gene, a permutation of
 ///   the source genes, or `None` to keep the source order
 ///
@@ -175,16 +175,16 @@ fn permute_store(
 ) -> Result<(), BxAtlasError> {
     let dims = reader.dims();
     if let Some(order) = cell_order {
-        inverse_permutation(order, dims.total_cells, "cell")?;
+        check_cell_selection(order, dims.total_cells)?;
     }
+    let n_cells = cell_order.map_or(dims.total_cells, <[usize]>::len);
     let new_of_old = gene_order
         .map(|order| inverse_permutation(order, dims.total_genes, "gene"))
         .transpose()?;
 
-    let mut writer =
-        CellGeneSparseWriter::new(dst, true, dims.total_cells, dims.total_genes, target_size)?;
-    for start in (0..dims.total_cells).step_by(PERMUTE_BATCH) {
-        let out: Vec<usize> = (start..(start + PERMUTE_BATCH).min(dims.total_cells)).collect();
+    let mut writer = CellGeneSparseWriter::new(dst, true, n_cells, dims.total_genes, target_size)?;
+    for start in (0..n_cells).step_by(PERMUTE_BATCH) {
+        let out: Vec<usize> = (start..(start + PERMUTE_BATCH).min(n_cells)).collect();
         let src: Vec<usize> = match cell_order {
             Some(order) => out.iter().map(|&c| order[c]).collect(),
             None => out.clone(),
@@ -217,6 +217,33 @@ fn permute_store(
         write_cell_chunks_parallel(&chunks, &mut writer)?;
     }
     writer.finalise()?;
+    Ok(())
+}
+
+/// Check that `order` selects distinct cells of `0..n`, at least one.
+///
+/// ### Params
+///
+/// * `order` - Source cell of every output cell
+/// * `n` - Source cells
+///
+/// ### Returns
+///
+/// `Ok` or [`BxAtlasError::InvalidArgument`].
+fn check_cell_selection(order: &[usize], n: usize) -> Result<(), BxAtlasError> {
+    let mut seen = vec![false; n];
+    for &c in order {
+        if c >= n || std::mem::replace(&mut seen[c], true) {
+            return Err(BxAtlasError::InvalidArgument(format!(
+                "cell order must select distinct cells below {n}, got {c} twice or out of range"
+            )));
+        }
+    }
+    if order.is_empty() {
+        return Err(BxAtlasError::InvalidArgument(
+            "cell order selects no cells".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -450,7 +477,8 @@ pub(crate) mod tests {
         fs::write(out.join(OBS_FILE), b"obs").unwrap();
         fs::write(out.join(format!("ms/{RNA}/{VAR_FILE}")), b"var").unwrap();
         let order = [4, 0, 8, 2, 7, 1, 3, 6, 5];
-        let cell_order: Vec<usize> = (0..25).map(|c| (c * 7) % 25).collect();
+        // a subset: 7 is a unit mod 25, so these 20 cells are distinct
+        let cell_order: Vec<usize> = (0..20).map(|c| (c * 7) % 25).collect();
         let m = ingest_store(
             &src.to_string_lossy(),
             &out,
@@ -460,6 +488,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(!out.join(".permuted.bx").exists());
+        assert_eq!(m.n_cells, 20);
 
         let obs = m.obs.as_ref().unwrap();
         assert_eq!((obs.path.as_str(), obs.size), (OBS_FILE, 3));
@@ -475,7 +504,9 @@ pub(crate) mod tests {
             .read_cells_sparse::<u32>(&all, &DataLayerReturn::Raw)
             .unwrap();
         let exp = crate::remote::Experiment::open(&out.to_string_lossy()).unwrap();
-        let got = exp.read_cells::<u32>(&all, &DataLayerReturn::Raw).unwrap();
+        let got = exp
+            .read_cells::<u32>(&all[..20], &DataLayerReturn::Raw)
+            .unwrap();
         let genes_bx = out.join(format!("ms/{RNA}/genes.bx"));
         let csc = ParallelSparseReader::new(&genes_bx.to_string_lossy())
             .unwrap()
@@ -521,6 +552,14 @@ pub(crate) mod tests {
             &dir.path().join("bad"),
             10,
             Some(&[0; 25]),
+            None,
+        );
+        assert!(matches!(bad, Err(BxAtlasError::InvalidArgument(_))));
+        let bad = ingest_store(
+            &src.to_string_lossy(),
+            &dir.path().join("bad"),
+            10,
+            Some(&[25]),
             None,
         );
         assert!(matches!(bad, Err(BxAtlasError::InvalidArgument(_))));

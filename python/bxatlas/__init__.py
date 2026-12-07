@@ -306,6 +306,7 @@ def _warn_isolated(urls: list[str], vars_: list[pl.DataFrame]) -> None:
         .group_by("gene_id")
         .len()
         .filter(pl.col("len") > 1)["gene_id"]
+        .implode()
     )
     isolated = [
         url

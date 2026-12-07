@@ -377,8 +377,8 @@ def ingest_h5ad(
     )
     out.joinpath(VAR_FILE).parent.mkdir(parents=True, exist_ok=True)
     tmp = out / ".ingest.bx"
-    _h5ad_to_store(h5ad, tmp, raw_slot)
     try:
+        _h5ad_to_store(h5ad, tmp, raw_slot)
         return _ingest(
             tmp,
             out,

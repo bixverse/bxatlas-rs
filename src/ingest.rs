@@ -82,10 +82,16 @@ pub fn ingest_store(
 
     if cell_order.is_some() || gene_order.is_some() {
         let tmp = out_dir.join(".permuted.bx");
-        permute_store(&reader, &tmp, cell_order, gene_order, target_size)?;
-        let manifest = ingest_store(&tmp.to_string_lossy(), out_dir, cells_per_shard, None, None);
-        fs::remove_file(&tmp)?;
-        return manifest;
+        let manifest =
+            permute_store(&reader, &tmp, cell_order, gene_order, target_size).and_then(|()| {
+                ingest_store(&tmp.to_string_lossy(), out_dir, cells_per_shard, None, None)
+            });
+        // removed on failure too; a failed permute may not have created it,
+        // so only a removal after success must succeed
+        let removed = fs::remove_file(&tmp);
+        let manifest = manifest?;
+        removed?;
+        return Ok(manifest);
     }
 
     let mut shards = Vec::new();

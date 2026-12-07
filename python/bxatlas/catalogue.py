@@ -88,9 +88,9 @@ class Catalogue:
         """
         self.con = duckdb.connect() if con is None else con
         self.con.execute("INSTALL ducklake; LOAD ducklake")
-        self.con.execute(
-            f"ATTACH 'ducklake:{metadata}' AS {CATALOGUE} (DATA_PATH '{data_path}')"
-        )
+        target = _sql_string(f"ducklake:{metadata}")
+        data = _sql_string(str(data_path))
+        self.con.execute(f"ATTACH {target} AS {CATALOGUE} (DATA_PATH {data})")
         self.con.execute(SCHEMA)
 
     @beartype
@@ -145,8 +145,7 @@ class Catalogue:
         self.con.execute("BEGIN")
         try:
             if self.con.execute(
-                f"SELECT 1 FROM {CATALOGUE}.experiments "
-                "WHERE url = ? AND NOT removed",
+                f"SELECT 1 FROM {CATALOGUE}.experiments WHERE url = ? AND NOT removed",
                 [url],
             ).fetchone():
                 raise ValueError(f"{url}: registered already")
@@ -283,6 +282,12 @@ class Catalogue:
                 f"{changed['url'].to_list()}"
             )
         return atlas
+
+
+@beartype
+def _sql_string(s: str) -> str:
+    """A quoted SQL string literal, for paths written into the ATTACH statement."""
+    return "'" + s.replace("'", "''") + "'"
 
 
 @beartype

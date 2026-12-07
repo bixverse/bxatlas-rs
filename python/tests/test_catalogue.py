@@ -123,3 +123,12 @@ def test_reingested_experiment_is_refused(setup: tuple, tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="changed since registered"):
         cat.select("SELECT experiment_id, local_row FROM bxcat.cells")
     assert cat.atlas([1]).n_cells == 17
+
+
+def test_catalogue_path_with_quote(tmp_path: Path, setup: tuple) -> None:
+    _, _, exps, _ = setup
+    root = tmp_path / "it's here"
+    root.mkdir()
+    cat = Catalogue(root / "cat.ducklake", root / "cat_data")
+    assert cat.register(exps[1]) == 0
+    assert cat.atlas().n_cells == 17

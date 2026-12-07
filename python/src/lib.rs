@@ -1,8 +1,9 @@
 //! Python bindings behind `bxatlas`.
 
+use bixverse_sc_data::errors::ScDataErrors;
 use bixverse_sc_data::h5::h5ad::parse_raw_slot;
 use bixverse_sc_data::h5::h5ad_frame::{ColumnData, read_h5ad_frame as read_frame};
-use bixverse_sc_data::prelude::DataLayerReturn;
+use bixverse_sc_data::prelude::{DataLayerReturn, ParallelSparseReader, SingleCellReading};
 use bxatlas::errors::BxAtlasError;
 use bxatlas::ingest::RNA;
 use bxatlas::{atlas, remote};
@@ -21,11 +22,18 @@ use std::path::PathBuf;
 ///
 /// ### Returns
 ///
-/// `ValueError` for bad arguments and indices, `RuntimeError` otherwise.
+/// `ValueError` for bad arguments and indices and for a store in an older or
+/// newer format, `RuntimeError` otherwise.
 fn to_py(e: BxAtlasError) -> PyErr {
     match e {
         BxAtlasError::InvalidArgument(_) | BxAtlasError::CellOutOfRange { .. } => {
             PyValueError::new_err(e.to_string())
+        }
+        BxAtlasError::ScData(ScDataErrors::FileVersionMismatch { expected, found }) => {
+            PyValueError::new_err(format!(
+                "store is format v{found}, this build reads v{expected}: \
+                 upgrade or regenerate it in bixverse"
+            ))
         }
         e => PyRuntimeError::new_err(e.to_string()),
     }
@@ -36,7 +44,7 @@ fn to_py(e: BxAtlasError) -> PyErr {
 type SparseParts<'py> = (
     Bound<'py, PyArray1<u32>>,
     Bound<'py, PyArray1<u32>>,
-    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<u64>>,
     (usize, usize),
 );
 
@@ -357,8 +365,8 @@ fn auto_cell_order<'py>(
 /// * `src` - The store
 /// * `out_dir` - Experiment directory
 /// * `cells_per_shard` - Cells per shard
-/// * `cell_order` - Source cell of every experiment cell, or `None` for the
-///   source order
+/// * `cell_order` - Source cell of every experiment cell, distinct; cells left
+///   out are dropped. `None` keeps every cell in source order
 /// * `gene_order` - Source gene of every experiment gene, or `None` for the
 ///   source order
 ///
@@ -388,6 +396,23 @@ fn ingest_store(
         })
         .map_err(to_py)?;
     Ok(String::from_utf8(m.to_json().map_err(to_py)?).expect("serde_json writes UTF-8"))
+}
+
+/// Cells and genes of a local v5 store, from its header.
+///
+/// ### Params
+///
+/// * `src` - The store
+///
+/// ### Returns
+///
+/// `(n_cells, n_genes)`.
+#[pyfunction]
+fn store_dims(src: PathBuf) -> PyResult<(usize, usize)> {
+    let dims = ParallelSparseReader::new(&src.to_string_lossy())
+        .map_err(|e| to_py(e.into()))?
+        .dims();
+    Ok((dims.total_cells, dims.total_genes))
 }
 
 /// A decoded h5ad column as `(kind, values)`: `"int"`, `"float"`, `"bool"`
@@ -460,5 +485,6 @@ fn _bxatlas(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(h5ad_to_store, m)?)?;
     m.add_function(wrap_pyfunction!(ingest_store, m)?)?;
     m.add_function(wrap_pyfunction!(read_h5ad_frame, m)?)?;
+    m.add_function(wrap_pyfunction!(store_dims, m)?)?;
     Ok(())
 }

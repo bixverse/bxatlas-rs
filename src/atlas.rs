@@ -312,14 +312,14 @@ impl Atlas {
         let mut data = Vec::with_capacity(if has_raw { nnz } else { 0 });
         let mut data_2 = has_norm.then(|| Vec::with_capacity(nnz));
         let mut indptr = Vec::with_capacity(genes.len() + 1);
-        indptr.push(0u32);
+        indptr.push(0u64);
         for (idx, raw, norm) in merged {
             indices.extend_from_slice(&idx);
             data.extend_from_slice(&raw);
             if let Some(out) = data_2.as_mut() {
                 out.extend_from_slice(&norm);
             }
-            indptr.push(indices.len() as u32);
+            indptr.push(indices.len() as u64);
         }
         Ok(CompressedSparseData2 {
             data,

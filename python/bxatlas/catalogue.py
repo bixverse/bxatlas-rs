@@ -11,6 +11,7 @@ Needs the `catalogue` extra (`duckdb`); the `ducklake` extension is
 installed on first use.
 """
 
+import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,8 @@ CELL_COLUMNS = (
 )
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS {CATALOGUE}.experiments (
-    experiment_id BIGINT, url VARCHAR, n_cells BIGINT, n_genes BIGINT
+    experiment_id BIGINT, url VARCHAR, n_cells BIGINT, n_genes BIGINT,
+    obs_xxh3 VARCHAR
 );
 CREATE TABLE IF NOT EXISTS {CATALOGUE}.experiment_genes (
     experiment_id BIGINT, gene_idx INTEGER, gene_id VARCHAR
@@ -55,7 +57,9 @@ class Catalogue:
 
     Tables, all keyed by `experiment_id`:
 
-    - `experiments`: `url`, `n_cells`, `n_genes`.
+    - `experiments`: `url`, `n_cells`, `n_genes` and `obs_xxh3` (the
+      manifest's hash of `obs.parquet`, which follows the cell order, so a
+      re-ingest changes it).
     - `experiment_genes`: `gene_idx` (local gene, the row of the experiment's
       `var.parquet`) and `gene_id` (unversioned Ensembl id).
     - `cells`: `local_row` plus the harmonised columns in `CELL_COLUMNS`.
@@ -131,6 +135,7 @@ class Catalogue:
         if missing:
             raise ValueError(f"{url}: obs has no columns {sorted(missing)}")
         var = pl.read_parquet(exp.read_table("var"))
+        obs_xxh3 = json.loads(exp.manifest_json())["obs"]["xxh3"]
 
         self.con.execute("BEGIN")
         try:
@@ -143,8 +148,8 @@ class Catalogue:
                 f"FROM {CATALOGUE}.experiments"
             ).fetchall()[0][0]
             self.con.execute(
-                f"INSERT INTO {CATALOGUE}.experiments VALUES (?, ?, ?, ?)",
-                [eid, url, exp.n_cells, exp.n_genes],
+                f"INSERT INTO {CATALOGUE}.experiments VALUES (?, ?, ?, ?, ?)",
+                [eid, url, exp.n_cells, exp.n_genes, obs_xxh3],
             )
             genes = pl.DataFrame(
                 {
@@ -194,10 +199,10 @@ class Catalogue:
             experiment_ids: Experiments to open, `None` for all.
 
         Raises:
-            ValueError: If an id is not registered.
+            ValueError: If an id is not registered, or an experiment changed
+                since it was registered.
         """
-        urls = self._urls(experiment_ids)
-        return Atlas(list(urls.values()))
+        return self._open(self._registered(experiment_ids))
 
     @beartype
     def select(
@@ -216,7 +221,8 @@ class Catalogue:
             dense indices into it, sorted. Feed both to `materialise`.
 
         Raises:
-            ValueError: If the query selects no cells.
+            ValueError: If the query selects no cells, or an experiment changed
+                since it was registered.
         """
         sel = (
             self.con.sql(query, params=params or [])
@@ -228,7 +234,7 @@ class Catalogue:
         if sel.height == 0:
             raise ValueError("query selected no cells")
         ids = sel["experiment_id"].unique(maintain_order=True).to_list()
-        atlas = Atlas(list(self._urls(ids).values()))
+        atlas = self._open(self._registered(ids))
         first = dict(zip(ids, atlas.experiments["first_cell"].to_list(), strict=True))
         cells = (
             sel["experiment_id"].replace_strict(first, return_dtype=pl.Int64)
@@ -237,19 +243,30 @@ class Catalogue:
         return atlas, cells
 
     @beartype
-    def _urls(self, experiment_ids: Sequence[int] | None) -> dict[int, str]:
-        """Experiment id to url, in id order."""
-        rows = self.con.execute(
-            f"SELECT experiment_id, url FROM {CATALOGUE}.experiments "
+    def _registered(self, experiment_ids: Sequence[int] | None) -> pl.DataFrame:
+        """`experiment_id`, `url` and `obs_xxh3` of experiments, in id order."""
+        reg = self.con.sql(
+            f"SELECT experiment_id, url, obs_xxh3 FROM {CATALOGUE}.experiments "
             "ORDER BY experiment_id"
-        ).fetchall()
-        urls = dict(rows)
+        ).pl()
         if experiment_ids is None:
-            return urls
-        missing = set(experiment_ids) - set(urls)
+            return reg
+        missing = set(experiment_ids) - set(reg["experiment_id"])
         if missing:
             raise ValueError(f"experiments not registered: {sorted(missing)}")
-        return {e: u for e, u in urls.items() if e in set(experiment_ids)}
+        return reg.filter(pl.col("experiment_id").is_in(list(experiment_ids)))
+
+    @beartype
+    def _open(self, reg: pl.DataFrame) -> Atlas:
+        """Open registered experiments, refusing any re-ingested since."""
+        atlas = Atlas(reg["url"].to_list())
+        changed = reg.filter(pl.col("obs_xxh3") != atlas.experiments["obs_xxh3"])
+        if changed.height:
+            raise ValueError(
+                f"changed since registered, remove and register again: "
+                f"{changed['url'].to_list()}"
+            )
+        return atlas
 
 
 @beartype

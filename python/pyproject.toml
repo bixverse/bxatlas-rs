@@ -29,6 +29,10 @@ classifiers = [
 Repository = "https://github.com/bixverse/bxatlas-rs"
 
 [project.optional-dependencies]
+bixverse = [
+    "duckdb>=2.0.1",
+    "pyarrow>=26.0.1",
+]
 catalogue = [
     "duckdb>=2.0.1",
     "pyarrow>=26.0.1",

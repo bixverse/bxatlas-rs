@@ -40,7 +40,7 @@ CELL_COLUMNS = (
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS {CATALOGUE}.experiments (
     experiment_id BIGINT, url VARCHAR, n_cells BIGINT, n_genes BIGINT,
-    obs_xxh3 VARCHAR
+    obs_xxh3 VARCHAR, removed BOOLEAN
 );
 CREATE TABLE IF NOT EXISTS {CATALOGUE}.experiment_genes (
     experiment_id BIGINT, gene_idx INTEGER, gene_id VARCHAR
@@ -59,7 +59,9 @@ class Catalogue:
 
     - `experiments`: `url`, `n_cells`, `n_genes` and `obs_xxh3` (the
       manifest's hash of `obs.parquet`, which follows the cell order, so a
-      re-ingest changes it).
+      re-ingest changes it) and `removed`. A removed experiment keeps its
+      row, so its id is never handed out again; filter on `NOT removed` when
+      querying the table directly.
     - `experiment_genes`: `gene_idx` (local gene, the row of the experiment's
       `var.parquet`) and `gene_id` (unversioned Ensembl id).
     - `cells`: `local_row` plus the harmonised columns in `CELL_COLUMNS`.
@@ -86,16 +88,17 @@ class Catalogue:
         """
         self.con = duckdb.connect() if con is None else con
         self.con.execute("INSTALL ducklake; LOAD ducklake")
-        self.con.execute(
-            f"ATTACH 'ducklake:{metadata}' AS {CATALOGUE} (DATA_PATH '{data_path}')"
-        )
+        target = _sql_string(f"ducklake:{metadata}")
+        data = _sql_string(str(data_path))
+        self.con.execute(f"ATTACH {target} AS {CATALOGUE} (DATA_PATH {data})")
         self.con.execute(SCHEMA)
 
     @beartype
     def experiments(self) -> pl.DataFrame:
-        """The registered experiments, by `experiment_id`."""
+        """The registered experiments, by `experiment_id`, removed ones left out."""
         return self.con.sql(
-            f"SELECT * FROM {CATALOGUE}.experiments ORDER BY experiment_id"
+            f"SELECT * EXCLUDE (removed) FROM {CATALOGUE}.experiments "
+            "WHERE NOT removed ORDER BY experiment_id"
         ).pl()
 
     @beartype
@@ -118,7 +121,9 @@ class Catalogue:
                 the same name, or left null if there is none.
 
         Returns:
-            The new `experiment_id`.
+            The new `experiment_id`: one past the largest id ever handed out,
+            removed experiments included. Two registrations committed at the
+            same moment against shared metadata could still get the same id.
 
         Raises:
             ValueError: If the url is registered already, an `obs_columns` key
@@ -140,7 +145,8 @@ class Catalogue:
         self.con.execute("BEGIN")
         try:
             if self.con.execute(
-                f"SELECT 1 FROM {CATALOGUE}.experiments WHERE url = ?", [url]
+                f"SELECT 1 FROM {CATALOGUE}.experiments WHERE url = ? AND NOT removed",
+                [url],
             ).fetchone():
                 raise ValueError(f"{url}: registered already")
             eid = self.con.execute(
@@ -148,7 +154,9 @@ class Catalogue:
                 f"FROM {CATALOGUE}.experiments"
             ).fetchall()[0][0]
             self.con.execute(
-                f"INSERT INTO {CATALOGUE}.experiments VALUES (?, ?, ?, ?, ?)",
+                f"INSERT INTO {CATALOGUE}.experiments "
+                "(experiment_id, url, n_cells, n_genes, obs_xxh3, removed) "
+                "VALUES (?, ?, ?, ?, ?, false)",
                 [eid, url, exp.n_cells, exp.n_genes, obs_xxh3],
             )
             genes = pl.DataFrame(
@@ -177,15 +185,22 @@ class Catalogue:
     def remove(self, experiment_id: int) -> None:
         """Drop an experiment from the catalogue, in one snapshot.
 
-        Its objects stay where they are; the catalogue never deletes them.
+        Its genes and cells are deleted; its `experiments` row is only marked
+        removed, so the id is never reused. Its objects stay where they are;
+        the catalogue never deletes them.
         """
         self.con.execute("BEGIN")
         try:
-            for t in ("cells", "experiment_genes", "experiments"):
+            for t in ("cells", "experiment_genes"):
                 self.con.execute(
                     f"DELETE FROM {CATALOGUE}.{t} WHERE experiment_id = ?",
                     [experiment_id],
                 )
+            self.con.execute(
+                f"UPDATE {CATALOGUE}.experiments SET removed = true "
+                "WHERE experiment_id = ?",
+                [experiment_id],
+            )
             self.con.execute("COMMIT")
         except BaseException:
             self.con.execute("ROLLBACK")
@@ -247,7 +262,7 @@ class Catalogue:
         """`experiment_id`, `url` and `obs_xxh3` of experiments, in id order."""
         reg = self.con.sql(
             f"SELECT experiment_id, url, obs_xxh3 FROM {CATALOGUE}.experiments "
-            "ORDER BY experiment_id"
+            "WHERE NOT removed ORDER BY experiment_id"
         ).pl()
         if experiment_ids is None:
             return reg
@@ -267,6 +282,12 @@ class Catalogue:
                 f"{changed['url'].to_list()}"
             )
         return atlas
+
+
+@beartype
+def _sql_string(s: str) -> str:
+    """A quoted SQL string literal, for paths written into the ATTACH statement."""
+    return "'" + s.replace("'", "''") + "'"
 
 
 @beartype

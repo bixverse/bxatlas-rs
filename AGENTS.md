@@ -27,9 +27,11 @@ and a DuckLake catalogue):
   bixverse store). Errors in `src/errors.rs`, one enum.
 - `python/`: the PyO3 wrapper (`bxatlas._bxatlas`, built with `cloud`, `h5`
   and `order`) and the thin `bxatlas` Python package over it (`Experiment`,
-  `Atlas`, `ingest_h5ad`, `materialise`, and `bxatlas.catalogue` behind the
-  `catalogue` extra). `ingest_h5ad` validates obs and var, picks the cell
-  order (`None`, a permutation, obs columns or `"auto"`) and writes obs and
+  `Atlas`, `ingest_h5ad`, `materialise`, `bxatlas.catalogue` behind the
+  `catalogue` extra, and `bxatlas.bixverse.ingest_bixverse` behind the
+  `bixverse` extra, which ingests the `to_keep` cells of a local bixverse
+  `SingleCells` store). Both ingests validate obs and var, pick the cell
+  order (`None`, a permutation, obs columns or `"auto"`) and write obs and
   var before Rust writes the manifest that hashes them. Python writes every
   parquet file with polars; Rust takes no parquet dependency. Its own cargo
   workspace root, so a root `cargo test` never compiles pyo3.

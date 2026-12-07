@@ -101,6 +101,14 @@ def test_remove_keeps_experiment_objects(setup: tuple) -> None:
     assert cat.register(exps[0]) == 2
     assert _snapshots(cat) == before + 2
 
+    # removing the newest experiment does not free its id
+    cat.remove(2)
+    assert cat.experiments()["experiment_id"].to_list() == [1]
+    assert "removed" not in cat.experiments().columns
+    assert cat.register(exps[0]) == 3
+    with pytest.raises(ValueError, match="not registered"):
+        cat.atlas([2])
+
 
 def test_reingested_experiment_is_refused(setup: tuple, tmp_path: Path) -> None:
     cat, _, exps, _ = setup

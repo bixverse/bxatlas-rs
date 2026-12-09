@@ -7,6 +7,8 @@ sessions and between the two of us.
   place as decisions land; git has the history.
 - `bench-YYYY-MM-DD-<topic>.md`: benchmark results worth keeping, with
   setup and caveats.
+- `archive/`: benchmark notes superseded by a later run, kept for the
+  numbers.
 - `handovers/YYYY-MM-DD-<topic>.md`: one per hand-off. Branch, state, open
   decisions, next step. Delete a handover once the work it describes is
   merged.

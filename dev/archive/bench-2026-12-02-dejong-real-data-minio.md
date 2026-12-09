@@ -148,7 +148,7 @@ timed in separate runs a few minutes apart: load average about 6 falling to
 
 ## Against the synthetic run
 
-Synthetic: `dev/bench-2026-12-02-synth-100k-minio.md` (100k cells,
+Synthetic: `dev/archive/bench-2026-12-02-synth-100k-minio.md` (100k cells,
 136.3M nnz, M1 Max, quiet machine). bxatlas at 10k cells per shard.
 
 | measure | synthetic 100k | dejong 100k | dejong 300k |

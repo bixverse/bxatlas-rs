@@ -1,6 +1,6 @@
 # Benchmark: dejong 300k after manifest v3, local MinIO, 0 and 20 ms
 
-Rerun of the 300k rows in `dev/bench-2026-12-02-dejong-real-data-minio.md`
+Rerun of the 300k rows in `dev/archive/bench-2026-12-02-dejong-real-data-minio.md`
 after the tuned cell fetch, manifest v3 and gene ordering at ingest, with
 the trace fixed. Development numbers: local MinIO, warm server page cache,
 and not a quiet machine (Teams call with camera, a VM; load average 7 to 22).

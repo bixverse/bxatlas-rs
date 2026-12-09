@@ -25,6 +25,10 @@ use crate::manifest::{
     VAR_FILE,
 };
 
+////////////
+// Consts //
+////////////
+
 /// The only measurement the PoC writes.
 pub const RNA: &str = "rna";
 
@@ -34,127 +38,13 @@ const HASH_BUF_BYTES: usize = 1 << 20;
 /// Cells decoded per batch when reordering cells or genes.
 const PERMUTE_BATCH: usize = 10_000;
 
-/// Split a local v5 cell store into shards of an experiment, and write its
-/// gene-major copy.
-///
-/// Shards are written one after the other; reading and encoding within a
-/// shard run in parallel. Memory holds one decoded shard at a time. The gene
-/// store is built from `src` with [`DEFAULT_GENE_FILE_MEM_BYTES`] of phase
-/// buffers.
-///
-/// ### Params
-///
-/// * `src` - A cell-based v5 store
-/// * `out_dir` - Experiment directory, created if missing
-/// * `cells_per_shard` - Cells per shard; the last shard may hold fewer
-/// * `cell_order` - Source cell of every experiment cell, distinct; source
-///   cells left out are dropped. `None` keeps every cell in source order
-/// * `gene_order` - Source gene of every experiment gene, a permutation of
-///   the source genes, or `None` to keep the source order
-///
-/// Either order costs one more decode and encode of every cell, through a
-/// temporary store in `out_dir`; both together cost the same single pass.
-///
-/// ### Returns
-///
-/// The manifest, also written to `out_dir/manifest.json`.
-pub fn ingest_store(
-    src: &str,
-    out_dir: &Path,
-    cells_per_shard: usize,
-    cell_order: Option<&[usize]>,
-    gene_order: Option<&[usize]>,
-) -> Result<Manifest, BxAtlasError> {
-    if cells_per_shard == 0 {
-        return Err(BxAtlasError::InvalidArgument(
-            "cells_per_shard must be positive".into(),
-        ));
-    }
-    let reader = ParallelSparseReader::new(src)?;
-    let dims = reader.dims();
-    if !dims.cell_based {
-        return Err(BxAtlasError::InvalidArgument(format!(
-            "{src} is not a cell-based store"
-        )));
-    }
-    let target_size = reader.target_size().unwrap_or(0.0);
-    fs::create_dir_all(out_dir.join("ms").join(RNA).join("cells"))?;
+/// Log-CPM target the h5ad ingest records. Raw count reads ignore it.
+#[cfg(feature = "h5")]
+const INGEST_TARGET_SIZE: f32 = 1e4;
 
-    if cell_order.is_some() || gene_order.is_some() {
-        let tmp = out_dir.join(".permuted.bx");
-        let manifest =
-            permute_store(&reader, &tmp, cell_order, gene_order, target_size).and_then(|()| {
-                ingest_store(&tmp.to_string_lossy(), out_dir, cells_per_shard, None, None)
-            });
-        // removed on failure too; a failed permute may not have created it,
-        // so only a removal after success must succeed
-        let removed = fs::remove_file(&tmp);
-        let manifest = manifest?;
-        removed?;
-        return Ok(manifest);
-    }
-
-    let mut shards = Vec::new();
-    for (i, start) in (0..dims.total_cells).step_by(cells_per_shard).enumerate() {
-        let end = (start + cells_per_shard).min(dims.total_cells);
-        let idx: Vec<usize> = (start..end).collect();
-        let mut cells = reader.read_cells_parallel(&idx)?;
-        // shards are stores of their own: chunk c holds local cell c
-        for (local, cell) in cells.iter_mut().enumerate() {
-            cell.original_index = local;
-        }
-
-        let rel = format!("ms/{RNA}/cells/{i:06}.bx");
-        let path = out_dir.join(&rel);
-        let path_str = path.to_string_lossy();
-        let mut writer =
-            CellGeneSparseWriter::new(&path, true, cells.len(), dims.total_genes, target_size)?;
-        write_cell_chunks_parallel(&cells, &mut writer)?;
-        writer.finalise()?;
-
-        shards.push(Shard {
-            path: rel,
-            n_cells: cells.len(),
-            size: fs::metadata(&path)?.len(),
-            xxh3: format!("{:016x}", file_xxh3(&path)?),
-            tail_start: v5_tail_start(&path_str)?,
-        });
-    }
-
-    let genes_rel = format!("ms/{RNA}/genes.bx");
-    let genes_path = out_dir.join(&genes_rel);
-    write_gene_file(
-        src,
-        &genes_path.to_string_lossy(),
-        Some(DEFAULT_GENE_FILE_MEM_BYTES / GENE_FILE_BYTES_PER_NNZ),
-        false,
-    )?;
-    let genes = GeneStore {
-        path: genes_rel,
-        size: fs::metadata(&genes_path)?.len(),
-        xxh3: format!("{:016x}", file_xxh3(&genes_path)?),
-        tail_start: v5_tail_start(&genes_path.to_string_lossy())?,
-    };
-
-    let manifest = Manifest {
-        format_version: MANIFEST_VERSION,
-        n_cells: dims.total_cells,
-        measurements: BTreeMap::from([(
-            RNA.to_string(),
-            Measurement {
-                n_genes: dims.total_genes,
-                cells_per_shard,
-                target_size,
-                shards,
-                genes: Some(genes),
-                var: table(out_dir, &format!("ms/{RNA}/{VAR_FILE}"))?,
-            },
-        )]),
-        obs: table(out_dir, OBS_FILE)?,
-    };
-    fs::write(out_dir.join(MANIFEST_FILE), manifest.to_json()?)?;
-    Ok(manifest)
-}
+/////////////
+// Helpers //
+/////////////
 
 /// Write a store with its cells and genes reordered.
 ///
@@ -326,6 +216,132 @@ fn file_xxh3(path: &Path) -> Result<u64, BxAtlasError> {
     }
 }
 
+////////////
+// Public //
+////////////
+
+/// Split a local v5 cell store into shards of an experiment, and write its
+/// gene-major copy.
+///
+/// Shards are written one after the other; reading and encoding within a
+/// shard run in parallel. Memory holds one decoded shard at a time. The gene
+/// store is built from `src` with [`DEFAULT_GENE_FILE_MEM_BYTES`] of phase
+/// buffers.
+///
+/// ### Params
+///
+/// * `src` - A cell-based v5 store
+/// * `out_dir` - Experiment directory, created if missing
+/// * `cells_per_shard` - Cells per shard; the last shard may hold fewer
+/// * `cell_order` - Source cell of every experiment cell, distinct; source
+///   cells left out are dropped. `None` keeps every cell in source order
+/// * `gene_order` - Source gene of every experiment gene, a permutation of
+///   the source genes, or `None` to keep the source order
+///
+/// Either order costs one more decode and encode of every cell, through a
+/// temporary store in `out_dir`; both together cost the same single pass.
+///
+/// ### Returns
+///
+/// The manifest, also written to `out_dir/manifest.json`.
+pub fn ingest_store(
+    src: &str,
+    out_dir: &Path,
+    cells_per_shard: usize,
+    cell_order: Option<&[usize]>,
+    gene_order: Option<&[usize]>,
+) -> Result<Manifest, BxAtlasError> {
+    if cells_per_shard == 0 {
+        return Err(BxAtlasError::InvalidArgument(
+            "cells_per_shard must be positive".into(),
+        ));
+    }
+    let reader = ParallelSparseReader::new(src)?;
+    let dims = reader.dims();
+    if !dims.cell_based {
+        return Err(BxAtlasError::InvalidArgument(format!(
+            "{src} is not a cell-based store"
+        )));
+    }
+    let target_size = reader.target_size().unwrap_or(0.0);
+    fs::create_dir_all(out_dir.join("ms").join(RNA).join("cells"))?;
+
+    if cell_order.is_some() || gene_order.is_some() {
+        let tmp = out_dir.join(".permuted.bx");
+        let manifest =
+            permute_store(&reader, &tmp, cell_order, gene_order, target_size).and_then(|()| {
+                ingest_store(&tmp.to_string_lossy(), out_dir, cells_per_shard, None, None)
+            });
+        // removed on failure too; a failed permute may not have created it,
+        // so only a removal after success must succeed
+        let removed = fs::remove_file(&tmp);
+        let manifest = manifest?;
+        removed?;
+        return Ok(manifest);
+    }
+
+    let mut shards = Vec::new();
+    for (i, start) in (0..dims.total_cells).step_by(cells_per_shard).enumerate() {
+        let end = (start + cells_per_shard).min(dims.total_cells);
+        let idx: Vec<usize> = (start..end).collect();
+        let mut cells = reader.read_cells_parallel(&idx)?;
+        // shards are stores of their own: chunk c holds local cell c
+        for (local, cell) in cells.iter_mut().enumerate() {
+            cell.original_index = local;
+        }
+
+        let rel = format!("ms/{RNA}/cells/{i:06}.bx");
+        let path = out_dir.join(&rel);
+        let path_str = path.to_string_lossy();
+        let mut writer =
+            CellGeneSparseWriter::new(&path, true, cells.len(), dims.total_genes, target_size)?;
+        write_cell_chunks_parallel(&cells, &mut writer)?;
+        writer.finalise()?;
+
+        shards.push(Shard {
+            path: rel,
+            n_cells: cells.len(),
+            size: fs::metadata(&path)?.len(),
+            xxh3: format!("{:016x}", file_xxh3(&path)?),
+            tail_start: v5_tail_start(&path_str)?,
+        });
+    }
+
+    let genes_rel = format!("ms/{RNA}/genes.bx");
+    let genes_path = out_dir.join(&genes_rel);
+    write_gene_file(
+        src,
+        &genes_path.to_string_lossy(),
+        Some(DEFAULT_GENE_FILE_MEM_BYTES / GENE_FILE_BYTES_PER_NNZ),
+        false,
+    )?;
+    let genes = GeneStore {
+        path: genes_rel,
+        size: fs::metadata(&genes_path)?.len(),
+        xxh3: format!("{:016x}", file_xxh3(&genes_path)?),
+        tail_start: v5_tail_start(&genes_path.to_string_lossy())?,
+    };
+
+    let manifest = Manifest {
+        format_version: MANIFEST_VERSION,
+        n_cells: dims.total_cells,
+        measurements: BTreeMap::from([(
+            RNA.to_string(),
+            Measurement {
+                n_genes: dims.total_genes,
+                cells_per_shard,
+                target_size,
+                shards,
+                genes: Some(genes),
+                var: table(out_dir, &format!("ms/{RNA}/{VAR_FILE}"))?,
+            },
+        )]),
+        obs: table(out_dir, OBS_FILE)?,
+    };
+    fs::write(out_dir.join(MANIFEST_FILE), manifest.to_json()?)?;
+    Ok(manifest)
+}
+
 /// Write the raw counts of an h5ad file as a local v5 cell store.
 ///
 /// Every cell and gene is kept (QC thresholds of zero), in h5ad order. CSR
@@ -379,10 +395,6 @@ pub fn h5ad_to_store(
     }
     Ok(())
 }
-
-/// Log-CPM target the h5ad ingest records. Raw count reads ignore it.
-#[cfg(feature = "h5")]
-const INGEST_TARGET_SIZE: f32 = 1e4;
 
 ///////////
 // Tests //

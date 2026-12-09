@@ -28,6 +28,10 @@ use crate::errors::BxAtlasError;
 use crate::ingest::RNA;
 use crate::manifest::{MANIFEST_FILE, Manifest, Table};
 
+////////////
+// Consts //
+////////////
+
 /// Shards fetched at the same time, each with up to [`GET_CONCURRENCY`] GETs
 /// of its own. Not tuned.
 const SHARD_CONCURRENCY: usize = 16;
@@ -47,6 +51,20 @@ const MAX_GET: u64 = 8 * 1024 * 1024;
 /// GETs in flight per object. A scattered gene list (HVG pass 2) turns into
 /// hundreds of small GETs, so latency, not bandwidth, sets it.
 const GET_CONCURRENCY: usize = 64;
+
+///////////
+// Types //
+///////////
+
+/// Genes fetched ahead, and the fetch behind them.
+type GeneReadahead = (
+    Vec<usize>,
+    tokio::task::JoinHandle<Result<Vec<Bytes>, BxAtlasError>>,
+);
+
+/////////////
+// RUNTIME //
+/////////////
 
 /// Drives the requests behind the synchronous API, shared by every
 /// experiment in the process: one worker pool, not one per experiment.
@@ -68,6 +86,10 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, BxAtlasError> {
     let _ = RUNTIME.set(rt);
     Ok(RUNTIME.get().expect("set above"))
 }
+
+/////////////
+// Structs //
+/////////////
 
 /// Requests made and bytes received by one [`Experiment`] since it was opened.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,12 +141,6 @@ pub struct Experiment {
     /// Every GET so far, see [`Self::io_stats`].
     io: Arc<IoCounters>,
 }
-
-/// Genes fetched ahead, and the fetch behind them.
-type GeneReadahead = (
-    Vec<usize>,
-    tokio::task::JoinHandle<Result<Vec<Bytes>, BxAtlasError>>,
-);
 
 impl Drop for Experiment {
     fn drop(&mut self) {
@@ -551,6 +567,61 @@ impl Experiment {
     }
 }
 
+/////////////
+// Helpers //
+/////////////
+
+/// The object store and root for an experiment URL.
+///
+/// ### Params
+///
+/// * `url` - See [`Experiment::open`]
+///
+/// ### Returns
+///
+/// The store and the root path inside it.
+fn store_for(url: &str) -> Result<(Arc<dyn ObjectStore>, String), BxAtlasError> {
+    if let Some(rest) = url.strip_prefix("s3://") {
+        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+        #[cfg(feature = "cloud")]
+        {
+            let store = object_store::aws::AmazonS3Builder::from_env()
+                .with_bucket_name(bucket)
+                .build()?;
+            return Ok((Arc::new(store), prefix.trim_matches('/').to_string()));
+        }
+        #[cfg(not(feature = "cloud"))]
+        {
+            let _ = (bucket, prefix);
+            return Err(BxAtlasError::InvalidArgument(
+                "s3:// needs bxatlas built with the `cloud` feature".into(),
+            ));
+        }
+    }
+    let dir = url.strip_prefix("file://").unwrap_or(url);
+    let store = object_store::local::LocalFileSystem::new_with_prefix(dir)?;
+    Ok((Arc::new(store), String::new()))
+}
+
+/// Object path of a file below the experiment root.
+///
+/// ### Params
+///
+/// * `root` - Experiment root, empty for the store root
+/// * `rel` - Path relative to the root
+///
+/// ### Returns
+///
+/// The path.
+fn object_path(root: &str, rel: &str) -> Result<ObjectPath, BxAtlasError> {
+    let full = if root.is_empty() {
+        rel.to_string()
+    } else {
+        format!("{root}/{rel}")
+    };
+    ObjectPath::parse(full).map_err(|e| BxAtlasError::ObjectStore(e.into()))
+}
+
 /// Copy rows of decoded parts into one CSR matrix.
 ///
 /// ### Params
@@ -678,60 +749,13 @@ async fn get_ranges_split(
         .collect())
 }
 
-/// The object store and root for an experiment URL.
-///
-/// ### Params
-///
-/// * `url` - See [`Experiment::open`]
-///
-/// ### Returns
-///
-/// The store and the root path inside it.
-fn store_for(url: &str) -> Result<(Arc<dyn ObjectStore>, String), BxAtlasError> {
-    if let Some(rest) = url.strip_prefix("s3://") {
-        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-        #[cfg(feature = "cloud")]
-        {
-            let store = object_store::aws::AmazonS3Builder::from_env()
-                .with_bucket_name(bucket)
-                .build()?;
-            return Ok((Arc::new(store), prefix.trim_matches('/').to_string()));
-        }
-        #[cfg(not(feature = "cloud"))]
-        {
-            let _ = (bucket, prefix);
-            return Err(BxAtlasError::InvalidArgument(
-                "s3:// needs bxatlas built with the `cloud` feature".into(),
-            ));
-        }
-    }
-    let dir = url.strip_prefix("file://").unwrap_or(url);
-    let store = object_store::local::LocalFileSystem::new_with_prefix(dir)?;
-    Ok((Arc::new(store), String::new()))
-}
+///////////////////////
+// SingleCellReading //
+///////////////////////
 
-/// Object path of a file below the experiment root.
-///
-/// ### Params
-///
-/// * `root` - Experiment root, empty for the store root
-/// * `rel` - Path relative to the root
-///
-/// ### Returns
-///
-/// The path.
-fn object_path(root: &str, rel: &str) -> Result<ObjectPath, BxAtlasError> {
-    let full = if root.is_empty() {
-        rel.to_string()
-    } else {
-        format!("{root}/{rel}")
-    };
-    ObjectPath::parse(full).map_err(|e| BxAtlasError::ObjectStore(e.into()))
-}
-
-////////////////////////////
-// SingleCellReading impl //
-////////////////////////////
+/////////////
+// Helpers //
+/////////////
 
 /// Map a bxatlas error into the upstream error type at the trait boundary.
 ///

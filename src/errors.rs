@@ -3,6 +3,10 @@
 use bixverse_sc_data::errors::ScDataErrors;
 use thiserror::Error;
 
+////////////
+// Errors //
+////////////
+
 /// Every error bxatlas returns.
 #[derive(Debug, Error)]
 pub enum BxAtlasError {

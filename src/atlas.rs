@@ -21,6 +21,10 @@ use crate::errors::BxAtlasError;
 use crate::ingest::RNA;
 use crate::remote::{Experiment, csr_to_chunks, gather_rows, next_block, to_sc};
 
+////////////
+// Consts //
+////////////
+
 /// Cells read and written per batch when materialising. Read memory scales
 /// with it; larger batches were no faster.
 const MATERIALISE_BATCH: usize = 1_000;
@@ -33,6 +37,10 @@ pub const DEFAULT_GENE_FILE_MEM_BYTES: usize = 2_000_000_000;
 pub const CELLS_FILE: &str = "counts_cells.bin";
 /// See [`CELLS_FILE`].
 pub const GENES_FILE: &str = "counts_genes.bin";
+
+/////////////
+// Structs //
+/////////////
 
 /// One experiment as the catalogue describes it.
 #[derive(Clone, Debug)]
@@ -495,6 +503,10 @@ pub fn materialise(
     )?;
     Ok(genes)
 }
+
+///////////////////////
+// SingleCellReading //
+///////////////////////
 
 impl SingleCellReading for Atlas {
     /// Read cells as chunks over the universe genes; the normalised layer is

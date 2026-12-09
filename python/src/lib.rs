@@ -14,6 +14,30 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use std::path::PathBuf;
 
+///////////
+// Types //
+///////////
+
+/// Compressed sparse parts handed to Python: data, indices, indptr and
+/// shape.
+type SparseParts<'py> = (
+    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<u64>>,
+    (usize, usize),
+);
+
+/// Columns of an h5ad dataframe (`obs` or `var`), decoded by bixverse.
+type FrameParts<'py> = (
+    Option<Bound<'py, PyAny>>,
+    Vec<(String, Bound<'py, PyAny>)>,
+    Vec<String>,
+);
+
+/////////////
+// Helpers //
+/////////////
+
 /// Raise a bxatlas error in Python.
 ///
 /// ### Params
@@ -39,15 +63,6 @@ fn to_py(e: BxAtlasError) -> PyErr {
     }
 }
 
-/// Compressed sparse parts handed to Python: data, indices, indptr and
-/// shape.
-type SparseParts<'py> = (
-    Bound<'py, PyArray1<u32>>,
-    Bound<'py, PyArray1<u32>>,
-    Bound<'py, PyArray1<u64>>,
-    (usize, usize),
-);
-
 /// Indices from Python as `usize`.
 ///
 /// ### Params
@@ -65,6 +80,10 @@ fn to_usize(idx: &PyReadonlyArray1<'_, i64>, what: &str) -> PyResult<Vec<usize>>
         .collect::<Result<_, _>>()
         .map_err(|_| PyValueError::new_err(format!("{what} indices must be non-negative")))
 }
+
+////////////////
+// Experiment //
+////////////////
 
 /// An experiment opened for reading.
 #[pyclass(frozen, module = "bxatlas._bxatlas")]
@@ -175,6 +194,10 @@ impl Experiment {
         ))
     }
 }
+
+///////////
+// Atlas //
+///////////
 
 /// Several experiments read as one, over the union gene space.
 #[pyclass(frozen, module = "bxatlas._bxatlas")]
@@ -319,6 +342,41 @@ impl Atlas {
     }
 }
 
+/////////////
+// Helpers //
+/////////////
+
+/// A decoded h5ad column as `(kind, values)`: `"int"`, `"float"`, `"bool"`
+/// and `"str"` carry a list with `None` for missing, `"cat"` carries
+/// `(codes, categories)`.
+///
+/// ### Params
+///
+/// * `py` - The interpreter
+/// * `col` - The column
+///
+/// ### Returns
+///
+/// The tuple.
+fn column_to_py(py: Python<'_>, col: ColumnData) -> PyResult<Bound<'_, PyAny>> {
+    let t = match col {
+        ColumnData::Integer(v) => ("int", v).into_pyobject(py)?.into_any(),
+        ColumnData::Double(v) => ("float", v).into_pyobject(py)?.into_any(),
+        ColumnData::Boolean(v) => ("bool", v).into_pyobject(py)?.into_any(),
+        ColumnData::String(v) => ("str", v).into_pyobject(py)?.into_any(),
+        ColumnData::Categorical { codes, categories } => {
+            ("cat", (codes.into_pyarray(py), categories))
+                .into_pyobject(py)?
+                .into_any()
+        }
+    };
+    Ok(t)
+}
+
+////////////
+// Python //
+////////////
+
 /// Write the raw counts of an h5ad file as a local v5 cell store.
 ///
 /// ### Params
@@ -414,40 +472,6 @@ fn store_dims(src: PathBuf) -> PyResult<(usize, usize)> {
         .dims();
     Ok((dims.total_cells, dims.total_genes))
 }
-
-/// A decoded h5ad column as `(kind, values)`: `"int"`, `"float"`, `"bool"`
-/// and `"str"` carry a list with `None` for missing, `"cat"` carries
-/// `(codes, categories)`.
-///
-/// ### Params
-///
-/// * `py` - The interpreter
-/// * `col` - The column
-///
-/// ### Returns
-///
-/// The tuple.
-fn column_to_py(py: Python<'_>, col: ColumnData) -> PyResult<Bound<'_, PyAny>> {
-    let t = match col {
-        ColumnData::Integer(v) => ("int", v).into_pyobject(py)?.into_any(),
-        ColumnData::Double(v) => ("float", v).into_pyobject(py)?.into_any(),
-        ColumnData::Boolean(v) => ("bool", v).into_pyobject(py)?.into_any(),
-        ColumnData::String(v) => ("str", v).into_pyobject(py)?.into_any(),
-        ColumnData::Categorical { codes, categories } => {
-            ("cat", (codes.into_pyarray(py), categories))
-                .into_pyobject(py)?
-                .into_any()
-        }
-    };
-    Ok(t)
-}
-
-/// Columns of an h5ad dataframe (`obs` or `var`), decoded by bixverse.
-type FrameParts<'py> = (
-    Option<Bound<'py, PyAny>>,
-    Vec<(String, Bound<'py, PyAny>)>,
-    Vec<String>,
-);
 
 /// Read an h5ad dataframe group.
 ///

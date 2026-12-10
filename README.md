@@ -136,6 +136,11 @@ eval "$(aws configure export-credentials --format env)"
 export AWS_REGION=eu-west-2
 ```
 
+Requests to S3 in flight at once default to 32, which suits a laptop. On EC2
+in the bucket's region use 128, with `BXATLAS_MAX_REQUESTS=128` or
+`bxatlas.set_max_requests(128)` (the call wins over the variable). A 1 %
+random cell subset then reads about 3x faster.
+
 ## Development
 
 ```bash

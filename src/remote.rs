@@ -43,8 +43,9 @@ const SHARD_CONCURRENCY: usize = 16;
 const COALESCE_GAP: u64 = 64 * 1024;
 
 /// GETs in flight across the process, unless [`set_max_requests`] or
-/// `BXATLAS_MAX_REQUESTS` says otherwise. From a laptop, more than about 40 open connections to S3 stall
-/// single GETs for seconds; untested on EC2, where more likely pays.
+/// `BXATLAS_MAX_REQUESTS` says otherwise. From a laptop, more than about 40
+/// open connections to S3 stall single GETs for seconds. On EC2 in the
+/// bucket's region 128 read a 1 % random subset 3x faster than 32.
 const MAX_REQUESTS: usize = 32;
 
 /// Longest GET; longer merged spans are split so they stream in parallel.

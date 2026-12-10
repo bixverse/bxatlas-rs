@@ -651,8 +651,8 @@ def set_max_requests(n: int) -> None:
 
     One limit for the whole process, shared by every `Experiment` and `Atlas`.
     Takes precedence over the `BXATLAS_MAX_REQUESTS` environment variable,
-    which takes precedence over the default of 32. Raise it where the link
-    allows, e.g. on EC2 in the bucket's region.
+    which takes precedence over the default of 32. The default suits a
+    laptop; on EC2 in the bucket's region use 128.
 
     Args:
         n: Requests in flight, at least 1.

@@ -34,6 +34,24 @@ class Atlas:
     def materialise(
         self, cells: np.ndarray, out_dir: Path, gene_file_mem_bytes: int | None
     ) -> np.ndarray: ...
+    def mann_whitney(
+        self,
+        grp_1: np.ndarray,
+        grp_2: np.ndarray,
+        min_proportion: float,
+        alternative: str,
+    ) -> dict[str, np.ndarray]: ...
+    def aucell(
+        self,
+        gene_sets: list[np.ndarray],
+        cells: np.ndarray,
+        auc_type: str,
+        max_rank: int | None,
+    ) -> np.ndarray: ...
+    def hvg(
+        self, cells: np.ndarray, loess_span: float, clip_max: float | None
+    ) -> list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]: ...
+    def pseudobulk(self, groups: list[np.ndarray], kind: str) -> Parts: ...
 
 def h5ad_to_store(h5ad: Path, dst: Path, raw_slot: str) -> None: ...
 def auto_cell_order(src: Path, n_clusters: int | None, seed: int) -> np.ndarray: ...

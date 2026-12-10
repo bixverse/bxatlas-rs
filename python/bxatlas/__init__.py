@@ -1,5 +1,6 @@
 """Atlas-scale, cloud-first storage for single cell counts."""
 
+import io
 import json
 import warnings
 from collections.abc import Sequence
@@ -309,6 +310,8 @@ class Atlas:
             .to_numpy()
             for v in vars_
         ]
+        self._vars = vars_
+        self._obs_bytes: dict[int, bytes] = {}
         self._obs_xxh3 = [m["obs"]["xxh3"] for m in manifests]
         n_cells = [m["n_cells"] for m in manifests]
         self._offsets = np.concatenate([[0], np.cumsum(n_cells, dtype=np.int64)])
@@ -341,15 +344,167 @@ class Atlas:
     @property
     @beartype
     def experiments(self) -> pl.DataFrame:
-        """One row per experiment: `url`, `n_cells`, `first_cell`, `obs_xxh3`."""
+        """One row per experiment, in atlas order.
+
+        Columns: `name` (last component of the url), `url`, `n_cells`,
+        `n_genes`, `first_cell` (its first dense cell index) and `obs_xxh3`.
+        """
         return pl.DataFrame(
             {
+                "name": [u.rsplit("/", 1)[-1] for u in self._urls],
                 "url": self._urls,
                 "n_cells": np.diff(self._offsets),
+                "n_genes": [v.height for v in self._vars],
                 "first_cell": self._offsets[:-1],
                 "obs_xxh3": self._obs_xxh3,
             }
         )
+
+    @property
+    @beartype
+    def presence(self) -> pl.DataFrame:
+        """Which experiment measured which union gene: `experiment`, `gene_idx`.
+
+        Long form, one row per measured pair. A union gene an experiment does
+        not list reads as zero in its cells but was never measured there.
+        """
+        return pl.DataFrame(
+            {
+                "experiment": np.repeat(
+                    self.experiments["name"].to_numpy(),
+                    [m.size for m in self._gene_maps],
+                ),
+                "gene_idx": np.concatenate(self._gene_maps),
+            },
+            schema={"experiment": pl.String, "gene_idx": pl.UInt32},
+        )
+
+    @beartype
+    def _position(self, experiment: int | str) -> int:
+        """Atlas position of an experiment given by position, name or url."""
+        match experiment:
+            case int():
+                if not 0 <= experiment < len(self._urls):
+                    raise ValueError(f"no experiment at position {experiment}")
+                return experiment
+            case str():
+                hits = [
+                    e
+                    for e, u in enumerate(self._urls)
+                    if experiment in (u, u.rsplit("/", 1)[-1])
+                ]
+                if len(hits) != 1:
+                    raise ValueError(
+                        f"'{experiment}' names {len(hits)} experiments, need one"
+                    )
+                return hits[0]
+
+    @beartype
+    def _obs_table(self, e: int, columns: Sequence[str] | None) -> pl.DataFrame:
+        """Obs of experiment `e`, fetched and hash-checked once, then cached."""
+        if e not in self._obs_bytes:
+            self._obs_bytes[e] = self._exps[e].read_table("obs")
+        cols = None if columns is None else list(columns)
+        return pl.read_parquet(io.BytesIO(self._obs_bytes[e]), columns=cols)
+
+    @beartype
+    def obs(
+        self,
+        experiment: int | str | None = None,
+        *,
+        columns: Sequence[str] | None = None,
+        cells: np.ndarray | list[int] | range | None = None,
+    ) -> pl.DataFrame:
+        """Cell metadata, led by the dense `cell` index and `experiment` name.
+
+        Each experiment's `obs.parquet` is fetched once per atlas and cached.
+        Experiments have their own columns; stacking several fills the columns
+        one lacks with nulls.
+
+        Args:
+            experiment: Position, name or url of one experiment, or `None` for
+                every experiment (or every one `cells` touches).
+            columns: Obs columns to return, `None` for all.
+            cells: Dense cell indices, in output row order, or `None` for every
+                cell of the selected experiments.
+
+        Returns:
+            One row per cell.
+
+        Raises:
+            ValueError: If the experiment is unknown, a cell is out of range or
+                outside the given experiment, or a column is missing.
+        """
+        names = self.experiments["name"]
+        if cells is None:
+            exps = (
+                range(len(self._urls))
+                if experiment is None
+                else [self._position(experiment)]
+            )
+            frames = [
+                self._obs_table(e, columns).select(
+                    pl.int_range(pl.len(), dtype=pl.Int64)
+                    .add(int(self._offsets[e]))
+                    .alias("cell"),
+                    pl.lit(names[e]).alias("experiment"),
+                    pl.all(),
+                )
+                for e in exps
+            ]
+            return pl.concat(frames, how="diagonal_relaxed")
+
+        idx = np.ascontiguousarray(cells, dtype=np.int64)
+        if np.any((idx < 0) | (idx >= self.n_cells)):
+            raise ValueError(f"cell indices must lie in [0, {self.n_cells})")
+        exp = np.searchsorted(self._offsets, idx, side="right") - 1
+        if experiment is not None and np.any(exp != self._position(experiment)):
+            raise ValueError(f"cells outside experiment '{experiment}'")
+        frames = []
+        for e in np.unique(exp):
+            pos = np.flatnonzero(exp == e)
+            frames.append(
+                self._obs_table(int(e), columns)[idx[pos] - self._offsets[e]].select(
+                    pl.Series("cell", idx[pos]),
+                    pl.lit(names[int(e)]).alias("experiment"),
+                    pl.all(),
+                    pl.Series("_pos", pos),
+                )
+            )
+        if not frames:
+            return pl.DataFrame(schema={"cell": pl.Int64, "experiment": pl.String})
+        return pl.concat(frames, how="diagonal_relaxed").sort("_pos").drop("_pos")
+
+    @beartype
+    def var(self, experiment: int | str) -> pl.DataFrame:
+        """Gene metadata of one experiment, row `j` is its local gene `j`.
+
+        Leads with `gene_idx`, the union gene index of each local gene.
+        """
+        e = self._position(experiment)
+        return self._vars[e].select(pl.Series("gene_idx", self._gene_maps[e]), pl.all())
+
+    @beartype
+    def gene_index(self, gene_ids: Sequence[str]) -> np.ndarray:
+        """Union gene indices of gene ids; versions are stripped.
+
+        Raises:
+            ValueError: If a gene id is not in the union.
+        """
+        hits = (
+            pl.DataFrame({"gene_id": list(gene_ids)}, schema={"gene_id": pl.String})
+            .with_columns(pl.col("gene_id").str.replace(ENSEMBL_VERSION, "${1}"))
+            .join(
+                self._genes.select("gene_id").with_row_index("gene_idx"),
+                on="gene_id",
+                how="left",
+                maintain_order="left",
+            )
+        )
+        missing = hits.filter(pl.col("gene_idx").is_null())["gene_id"]
+        if missing.len():
+            raise ValueError(f"genes not in the atlas: {missing.head(5).to_list()}")
+        return hits["gene_idx"].cast(pl.Int64).to_numpy()
 
     @beartype
     def read_cells(self, cells: np.ndarray | list[int] | range) -> sp.csr_matrix:
@@ -437,7 +592,7 @@ def materialise(
         pos = np.flatnonzero(exp == e)
         url = atlas._urls[e]
         obs.append(
-            pl.read_parquet(atlas._exps[e].read_table("obs"))[local[pos]].with_columns(
+            atlas._obs_table(int(e), None)[local[pos]].with_columns(
                 pl.lit(url).alias("experiment"),
                 pl.Series("local_row", local[pos], dtype=pl.UInt32),
                 pl.Series("_pos", pos),

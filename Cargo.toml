@@ -34,6 +34,8 @@ xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 cloud = ["object_store/aws"]
 # Data-driven cell order at ingest (HVG, PCA, k-means from bixverse-sc).
 order = ["dep:bixverse-sc", "dep:bixverse-core", "dep:faer"]
+# One-pass analyses on an atlas (DGE, AUCell, HVG) from bixverse-sc.
+methods = ["dep:bixverse-sc", "dep:bixverse-core"]
 # h5ad ingest; needs HDF5 on the system.
 h5 = ["bixverse-sc-data/h5"]
 

@@ -7,7 +7,7 @@
 //! merged and long spans split (see [`get_ranges_split`]), and decodes them
 //! with the bixverse codec. Every request and the bytes it returned are
 //! counted, see [`IoStats`]. The API is synchronous; a process-wide tokio
-//! runtime drives the requests.
+//! runtime drives the requests, at most [`MAX_REQUESTS`] at once.
 
 use bixverse_sc_data::prelude::*;
 use bixverse_sc_data::store::chunk_index::StoreChunkIndex;
@@ -36,20 +36,21 @@ use crate::manifest::{MANIFEST_FILE, Manifest, Table};
 /// of its own. Not tuned.
 const SHARD_CONCURRENCY: usize = 16;
 
-/// Gene chunk ranges closer than this share one GET. `object_store` merges
-/// up to 1 MB apart, which on a scattered gene list sends mostly gaps.
-const GENE_COALESCE_GAP: u64 = 64 * 1024;
+/// Chunk ranges closer than this share one GET. Fetching a gap pays while it
+/// costs less than a request slot: bandwidth times latency over
+/// [`MAX_REQUESTS`], about 40 KB from a laptop to eu-west-2. At 1 MiB a 1 %
+/// random cell subset fetched whole shards, 75x the bytes it needed.
+const COALESCE_GAP: u64 = 64 * 1024;
 
-/// Cell chunk ranges closer than this share one GET, as `object_store`
-/// merges them. Cells are small and dense, so a cell subset leaves gaps of a
-/// few tens of KB; a smaller gap multiplied GETs and cost time on MinIO.
-const CELL_COALESCE_GAP: u64 = 1024 * 1024;
+/// GETs in flight across the process, unless `BXATLAS_MAX_REQUESTS` says
+/// otherwise. From a laptop, more than about 40 open connections to S3 stall
+/// single GETs for seconds; untested on EC2, where more likely pays.
+const MAX_REQUESTS: usize = 32;
 
 /// Longest GET; longer merged spans are split so they stream in parallel.
 const MAX_GET: u64 = 8 * 1024 * 1024;
 
-/// GETs in flight per object. A scattered gene list (HVG pass 2) turns into
-/// hundreds of small GETs, so latency, not bandwidth, sets it.
+/// GETs queued per object; [`MAX_REQUESTS`] bounds how many run.
 const GET_CONCURRENCY: usize = 64;
 
 ///////////
@@ -85,6 +86,27 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, BxAtlasError> {
     // a concurrent first call may have won; its runtime is as good
     let _ = RUNTIME.set(rt);
     Ok(RUNTIME.get().expect("set above"))
+}
+
+/// Bounds the GETs in flight across every experiment in the process: an atlas
+/// reads its experiments in parallel, so a per-read limit would multiply.
+static REQUESTS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+
+/// The request semaphore, sized on first use from `BXATLAS_MAX_REQUESTS` or
+/// [`MAX_REQUESTS`].
+///
+/// ### Returns
+///
+/// The semaphore.
+fn requests() -> &'static tokio::sync::Semaphore {
+    REQUESTS.get_or_init(|| {
+        let n = std::env::var("BXATLAS_MAX_REQUESTS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(MAX_REQUESTS);
+        tokio::sync::Semaphore::new(n)
+    })
 }
 
 /////////////
@@ -489,7 +511,6 @@ impl Experiment {
                     self.store.as_ref(),
                     &path,
                     &ranges(genes)?,
-                    GENE_COALESCE_GAP,
                     &self.io,
                 ))?
             }
@@ -498,9 +519,9 @@ impl Experiment {
         if !next.is_empty() {
             let (store, io, ranges) =
                 (Arc::clone(&self.store), Arc::clone(&self.io), ranges(next)?);
-            let h = self.rt.spawn(async move {
-                get_ranges_split(store.as_ref(), &path, &ranges, GENE_COALESCE_GAP, &io).await
-            });
+            let h = self
+                .rt
+                .spawn(async move { get_ranges_split(store.as_ref(), &path, &ranges, &io).await });
             *self.readahead.lock().expect("readahead lock") = Some((next.to_vec(), h));
         }
         Ok((index, bytes))
@@ -523,14 +544,7 @@ impl Experiment {
             .map(|&c| index.chunk_range(c))
             .collect::<Result<Vec<_>, _>>()?;
         let path = object_path(&self.root, &self.manifest.measurement(RNA)?.shards[s].path)?;
-        get_ranges_split(
-            self.store.as_ref(),
-            &path,
-            &ranges,
-            CELL_COALESCE_GAP,
-            &self.io,
-        )
-        .await
+        get_ranges_split(self.store.as_ref(), &path, &ranges, &self.io).await
     }
 
     /// Fetch one byte range and count it in [`Self::io_stats`].
@@ -548,6 +562,7 @@ impl Experiment {
         path: &ObjectPath,
         range: Range<u64>,
     ) -> object_store::Result<Bytes> {
+        let _permit = requests().acquire().await.expect("never closed");
         let b = self.store.get_range(path, range).await?;
         self.io.add(&b);
         Ok(b)
@@ -669,16 +684,14 @@ where
     }
 }
 
-/// Fetch byte ranges of one object: ranges at most `gap` apart share a span,
-/// spans are cut into GETs of at most [`MAX_GET`], and [`GET_CONCURRENCY`]
-/// GETs run at once.
+/// Fetch byte ranges of one object: ranges at most [`COALESCE_GAP`] apart
+/// share a span, and spans are cut into GETs of at most [`MAX_GET`].
 ///
 /// ### Params
 ///
 /// * `store` - The store
 /// * `path` - The object
 /// * `ranges` - Byte ranges, any order, may overlap
-/// * `gap` - Largest gap fetched to merge two ranges
 /// * `io` - Counts every GET
 ///
 /// ### Returns
@@ -688,7 +701,6 @@ async fn get_ranges_split(
     store: &dyn ObjectStore,
     path: &ObjectPath,
     ranges: &[Range<u64>],
-    gap: u64,
     io: &IoCounters,
 ) -> Result<Vec<Bytes>, BxAtlasError> {
     let mut sorted: Vec<&Range<u64>> = ranges.iter().collect();
@@ -696,7 +708,7 @@ async fn get_ranges_split(
     let mut spans: Vec<Range<u64>> = Vec::new();
     for r in sorted {
         match spans.last_mut() {
-            Some(s) if r.start <= s.end + gap => s.end = s.end.max(r.end),
+            Some(s) if r.start <= s.end + COALESCE_GAP => s.end = s.end.max(r.end),
             _ => spans.push(r.clone()),
         }
     }
@@ -713,6 +725,7 @@ async fn get_ranges_split(
     let futs: Vec<_> = gets
         .iter()
         .map(|g| async move {
+            let _permit = requests().acquire().await.expect("never closed");
             let b = store.get_range(path, g.clone()).await?;
             io.add(&b);
             Ok::<_, object_store::Error>(b)
@@ -1106,7 +1119,7 @@ mod tests {
             // overlaps the first, and one past the gap
             m - 50..m + 3000,
             20..30,
-            10 + GENE_COALESCE_GAP + 1..10 + GENE_COALESCE_GAP + 9,
+            10 + COALESCE_GAP + 1..10 + COALESCE_GAP + 9,
             // a span cut into three GETs
             5..n as u64,
         ];
@@ -1115,7 +1128,6 @@ mod tests {
                 &store,
                 &path,
                 &ranges,
-                GENE_COALESCE_GAP,
                 &IoCounters::default(),
             ))
             .unwrap();

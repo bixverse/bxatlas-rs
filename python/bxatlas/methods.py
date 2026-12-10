@@ -24,11 +24,9 @@ import polars as pl
 import scipy.sparse as sp
 from beartype import beartype
 
-from . import ENSEMBL_VERSION, Atlas
+from . import ENSEMBL_VERSION, Atlas, Cells
 
 __all__ = ["aucell", "hvg", "mann_whitney", "pseudobulk"]
-
-Cells = np.ndarray | list[int] | range | pl.Series
 
 ###########
 # Helpers #
@@ -36,10 +34,8 @@ Cells = np.ndarray | list[int] | range | pl.Series
 
 
 @beartype
-def _cells(cells: Cells) -> np.ndarray:
+def _idx(cells: Cells) -> np.ndarray:
     """Dense cell indices as a contiguous `int64` array."""
-    if isinstance(cells, pl.Series):
-        cells = cells.to_numpy()
     return np.ascontiguousarray(cells, dtype=np.int64)
 
 
@@ -80,7 +76,7 @@ def mann_whitney(
         ValueError: If a group is empty or a cell is out of range.
     """
     res = atlas._inner.mann_whitney(
-        _cells(cells_1), _cells(cells_2), min_proportion, alternative
+        _idx(cells_1), _idx(cells_2), min_proportion, alternative
     )
     kept = np.flatnonzero(res["genes_to_keep"])
     return pl.DataFrame(
@@ -146,7 +142,7 @@ def aucell(
                 stacklevel=2,
             )
         sets.append(atlas.gene_index(ids.filter(hit).to_list()))
-    idx = _cells(cells)
+    idx = _idx(cells)
     scores = atlas._inner.aucell(sets, idx, auc_type, max_rank).reshape(len(sets), -1)
     return pl.DataFrame(
         [pl.Series("cell", idx)]
@@ -184,7 +180,7 @@ def hvg(
     Raises:
         ValueError: If a cell is out of range or repeated.
     """
-    idx = np.arange(atlas.n_cells) if cells is None else _cells(cells)
+    idx = np.arange(atlas.n_cells) if cells is None else _idx(cells)
     names = atlas.experiments["name"]
     frames = [
         pl.DataFrame(
@@ -241,7 +237,7 @@ def pseudobulk(
         ValueError: If `groups` and `cells` differ in length, no cell has a
             label, or a cell is out of range.
     """
-    idx = _cells(cells)
+    idx = _idx(cells)
     labels = pl.Series("group", groups)
     if labels.len() != idx.size:
         raise ValueError(f"{labels.len()} labels for {idx.size} cells")

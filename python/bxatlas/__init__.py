@@ -32,6 +32,8 @@ VAR_FILE = "ms/rna/var.parquet"
 # Materialised store: var and presence sit next to the counts.
 STORE_VAR_FILE = "var.parquet"
 PRESENCE_FILE = "presence.parquet"
+# Dense cell indices as every reader and method takes them.
+Cells = np.ndarray | list[int] | range | pl.Series
 # Strips the version off an Ensembl id; leaves symbols such as `AC1.1` alone.
 ENSEMBL_VERSION = r"^(ENS[A-Z]*\d+)\.\d+$"
 
@@ -244,7 +246,7 @@ class Experiment:
         return {"requests": requests, "bytes": n_bytes}
 
     @beartype
-    def read_cells(self, cells: np.ndarray | list[int] | range) -> sp.csr_matrix:
+    def read_cells(self, cells: Cells) -> sp.csr_matrix:
         """Read the raw counts of cells.
 
         Args:
@@ -413,7 +415,7 @@ class Atlas:
         experiment: int | str | None = None,
         *,
         columns: Sequence[str] | None = None,
-        cells: np.ndarray | list[int] | range | None = None,
+        cells: Cells | None = None,
     ) -> pl.DataFrame:
         """Cell metadata, led by the dense `cell` index and `experiment` name.
 
@@ -507,7 +509,7 @@ class Atlas:
         return hits["gene_idx"].cast(pl.Int64).to_numpy()
 
     @beartype
-    def read_cells(self, cells: np.ndarray | list[int] | range) -> sp.csr_matrix:
+    def read_cells(self, cells: Cells) -> sp.csr_matrix:
         """Read the raw counts of cells over the union genes.
 
         A gene an experiment did not measure has no entries for its cells.
@@ -525,9 +527,9 @@ class Atlas:
     @beartype
     def read_genes(
         self,
-        genes: np.ndarray | list[int] | range,
+        genes: Cells,
         *,
-        cells: np.ndarray | list[int] | range | None = None,
+        cells: Cells | None = None,
     ) -> sp.csc_matrix:
         """Read the raw counts of genes from the experiments' gene-major copies.
 
@@ -553,7 +555,7 @@ class Atlas:
 @beartype
 def materialise(
     atlas: Atlas,
-    cells: np.ndarray | list[int] | range,
+    cells: Cells,
     out_dir: str | Path,
     *,
     gene_file_mem_bytes: int | None = None,

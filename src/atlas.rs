@@ -177,9 +177,9 @@ impl Atlas {
                     .experiment(e)?
                     .read_cells::<T>(&locals[e], data_layer)?;
                 let map = &self.entries[e].meta.gene_map;
-                for g in &mut part.indices {
-                    *g = map[*g as usize];
-                }
+                part.indices
+                    .par_iter_mut()
+                    .for_each(|g| *g = map[*g as usize]);
                 Ok(part)
             })
             .collect::<Result<Vec<_>, BxAtlasError>>()?;
@@ -190,7 +190,7 @@ impl Atlas {
                 rows[row] = (part, j);
             }
         }
-        Ok(gather_rows(&rows, &parts, self.n_genes))
+        Ok(gather_rows(&rows, parts, self.n_genes))
     }
 
     /// Read universe genes from the experiments' gene-major copies into one

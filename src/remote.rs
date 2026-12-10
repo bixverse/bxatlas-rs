@@ -412,7 +412,7 @@ impl Experiment {
         )?;
 
         let parts = groups
-            .iter()
+            .par_iter()
             .zip(&fetched)
             .map(|((s, locals), bytes)| {
                 let slices: Vec<&[u8]> = bytes.iter().map(Bytes::as_ref).collect();
@@ -434,7 +434,7 @@ impl Experiment {
                 (g, row)
             })
             .collect();
-        Ok(gather_rows(&rows, &parts, ms.n_genes))
+        Ok(gather_rows(&rows, parts, ms.n_genes))
     }
 
     /// Fetch and parse the header and tail of every listed shard not yet
@@ -747,7 +747,11 @@ fn object_path(root: &str, rel: &str) -> Result<ObjectPath, BxAtlasError> {
     ObjectPath::parse(full).map_err(|e| BxAtlasError::ObjectStore(e.into()))
 }
 
-/// Copy rows of decoded parts into one CSR matrix.
+/// Rows per parallel block of [`gather_rows`].
+const GATHER_BLOCK: usize = 4096;
+
+/// Copy rows of decoded parts into one CSR matrix, blocks of rows in
+/// parallel.
 ///
 /// ### Params
 ///
@@ -757,33 +761,46 @@ fn object_path(root: &str, rel: &str) -> Result<ObjectPath, BxAtlasError> {
 ///
 /// ### Returns
 ///
-/// The CSR.
+/// The CSR; the only part itself, without a copy, when `rows` is every row
+/// of a single part in order.
 pub(crate) fn gather_rows<T>(
     rows: &[(usize, usize)],
-    parts: &[CompressedSparseData2<T, f32>],
+    mut parts: Vec<CompressedSparseData2<T, f32>>,
     n_genes: usize,
 ) -> CompressedSparseData2<T, f32>
 where
     T: BixverseNumeric,
 {
-    let has_norm = parts.first().is_some_and(|p| p.data_2.is_some());
-    let mut data = Vec::new();
-    let mut data_2 = has_norm.then(Vec::new);
-    let mut indices = Vec::new();
+    if parts.len() == 1
+        && rows.len() == parts[0].indptr.len() - 1
+        && rows.iter().enumerate().all(|(i, &r)| r == (0, i))
+    {
+        let mut p = parts.pop().expect("one part");
+        p.shape = (rows.len(), n_genes);
+        return p;
+    }
     let mut indptr = Vec::with_capacity(rows.len() + 1);
     indptr.push(0u64);
     for &(part, row) in rows {
         let p = &parts[part];
-        let span = p.indptr[row] as usize..p.indptr[row + 1] as usize;
-        if !p.data.is_empty() {
-            data.extend_from_slice(&p.data[span.clone()]);
-        }
-        if let (Some(out), Some(src)) = (data_2.as_mut(), p.data_2.as_ref()) {
-            out.extend_from_slice(&src[span.clone()]);
-        }
-        indices.extend_from_slice(&p.indices[span]);
-        indptr.push(indices.len() as u64);
+        indptr.push(indptr[indptr.len() - 1] + p.indptr[row + 1] - p.indptr[row]);
     }
+    let nnz = indptr[rows.len()] as usize;
+    // zero-filled with calloc for the primitive types, then overwritten
+    let mut indices = vec![0u32; nnz];
+    copy_rows(&mut indices, rows, &indptr, &parts, |p| &p.indices);
+    let mut data = Vec::new();
+    if parts.iter().any(|p| !p.data.is_empty()) {
+        data = vec![T::default(); nnz];
+        copy_rows(&mut data, rows, &indptr, &parts, |p| &p.data);
+    }
+    let data_2 = parts.first().is_some_and(|p| p.data_2.is_some()).then(|| {
+        let mut out = vec![0f32; nnz];
+        copy_rows(&mut out, rows, &indptr, &parts, |p| {
+            p.data_2.as_deref().expect("every part has the layer")
+        });
+        out
+    });
     CompressedSparseData2 {
         data,
         indices,
@@ -792,6 +809,45 @@ where
         data_2,
         shape: (rows.len(), n_genes),
     }
+}
+
+/// Copy one array of every output row from its part into `out`, blocks of
+/// [`GATHER_BLOCK`] rows in parallel.
+///
+/// ### Params
+///
+/// * `out` - Destination, `indptr[rows.len()]` long
+/// * `rows` - See [`gather_rows`]
+/// * `indptr` - Output row offsets
+/// * `parts` - Decoded CSR parts
+/// * `array` - The array of a part to copy from
+fn copy_rows<P, E>(
+    out: &mut [E],
+    rows: &[(usize, usize)],
+    indptr: &[u64],
+    parts: &[CompressedSparseData2<P, f32>],
+    array: impl Fn(&CompressedSparseData2<P, f32>) -> &[E] + Sync,
+) where
+    P: BixverseNumeric,
+    E: Copy + Send + Sync,
+{
+    let mut blocks = Vec::with_capacity(rows.len().div_ceil(GATHER_BLOCK));
+    let mut rest = out;
+    for start in (0..rows.len()).step_by(GATHER_BLOCK) {
+        let end = (start + GATHER_BLOCK).min(rows.len());
+        let (block, tail) = rest.split_at_mut((indptr[end] - indptr[start]) as usize);
+        blocks.push((start..end, block));
+        rest = tail;
+    }
+    blocks.into_par_iter().for_each(|(span, block)| {
+        let mut at = 0;
+        for &(part, row) in &rows[span] {
+            let p = &parts[part];
+            let src = &array(p)[p.indptr[row] as usize..p.indptr[row + 1] as usize];
+            block[at..at + src.len()].copy_from_slice(src);
+            at += src.len();
+        }
+    });
 }
 
 /// Fetch byte ranges of one object: ranges at most
@@ -1087,6 +1143,16 @@ mod tests {
     fn test_remote_single_shard() {
         let (_d, src, exp) = setup(7, 100);
         assert_same(&src, &exp, &[6, 0, 3]);
+        // every row of the one part in order: returned without a copy
+        assert_same(&src, &exp, &(0..7).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn test_remote_gather_crosses_blocks() {
+        let n = 2 * GATHER_BLOCK + 17;
+        let (_d, src, exp) = setup(n, 3000);
+        let cells: Vec<usize> = (0..n).rev().chain([5, 5]).collect();
+        assert_same(&src, &exp, &cells);
     }
 
     #[test]

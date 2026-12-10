@@ -19,8 +19,16 @@ from ._bxatlas import auto_cell_order as _auto_cell_order
 from ._bxatlas import h5ad_to_store as _h5ad_to_store
 from ._bxatlas import ingest_store as _ingest_store
 from ._bxatlas import read_h5ad_frame as _read_h5ad_frame
+from ._bxatlas import set_max_requests as _set_max_requests
 
-__all__ = ["Atlas", "Experiment", "__version__", "ingest_h5ad", "materialise"]
+__all__ = [
+    "Atlas",
+    "Experiment",
+    "__version__",
+    "ingest_h5ad",
+    "materialise",
+    "set_max_requests",
+]
 
 ###########
 # Globals #
@@ -635,6 +643,21 @@ def materialise(
         .write_parquet(out / OBS_FILE)
     )
     pl.concat(presence).write_parquet(out / PRESENCE_FILE)
+
+
+@beartype
+def set_max_requests(n: int) -> None:
+    """Set how many requests to object storage may be in flight at once.
+
+    One limit for the whole process, shared by every `Experiment` and `Atlas`.
+    Takes precedence over the `BXATLAS_MAX_REQUESTS` environment variable,
+    which takes precedence over the default of 32. Raise it where the link
+    allows, e.g. on EC2 in the bucket's region.
+
+    Args:
+        n: Requests in flight, at least 1.
+    """
+    _set_max_requests(n)
 
 
 @beartype

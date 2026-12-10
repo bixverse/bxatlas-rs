@@ -655,6 +655,17 @@ fn store_dims(src: PathBuf) -> PyResult<(usize, usize)> {
     Ok((dims.total_cells, dims.total_genes))
 }
 
+/// Set how many GETs may be in flight across the process, see
+/// `remote::set_max_requests`.
+///
+/// ### Params
+///
+/// * `n` - GETs in flight, at least 1
+#[pyfunction]
+fn set_max_requests(n: usize) -> PyResult<()> {
+    remote::set_max_requests(n).map_err(to_py)
+}
+
 /// Read an h5ad dataframe group.
 ///
 /// ### Params
@@ -691,6 +702,7 @@ fn _bxatlas(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(h5ad_to_store, m)?)?;
     m.add_function(wrap_pyfunction!(ingest_store, m)?)?;
     m.add_function(wrap_pyfunction!(read_h5ad_frame, m)?)?;
+    m.add_function(wrap_pyfunction!(set_max_requests, m)?)?;
     m.add_function(wrap_pyfunction!(store_dims, m)?)?;
     Ok(())
 }

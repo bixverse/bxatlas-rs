@@ -42,8 +42,8 @@ const SHARD_CONCURRENCY: usize = 16;
 /// random cell subset fetched whole shards, 75x the bytes it needed.
 const COALESCE_GAP: u64 = 64 * 1024;
 
-/// GETs in flight across the process, unless `BXATLAS_MAX_REQUESTS` says
-/// otherwise. From a laptop, more than about 40 open connections to S3 stall
+/// GETs in flight across the process, unless [`set_max_requests`] or
+/// `BXATLAS_MAX_REQUESTS` says otherwise. From a laptop, more than about 40 open connections to S3 stall
 /// single GETs for seconds; untested on EC2, where more likely pays.
 const MAX_REQUESTS: usize = 32;
 
@@ -90,23 +90,46 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, BxAtlasError> {
 
 /// Bounds the GETs in flight across every experiment in the process: an atlas
 /// reads its experiments in parallel, so a per-read limit would multiply.
-static REQUESTS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+static REQUESTS: Mutex<Option<Arc<tokio::sync::Semaphore>>> = Mutex::new(None);
 
-/// The request semaphore, sized on first use from `BXATLAS_MAX_REQUESTS` or
-/// [`MAX_REQUESTS`].
+/// Set how many GETs may be in flight across the process.
+///
+/// Takes precedence over `BXATLAS_MAX_REQUESTS`, which takes precedence over
+/// [`MAX_REQUESTS`]. GETs already running finish under the old limit.
+///
+/// ### Params
+///
+/// * `n` - GETs in flight, at least 1
+///
+/// ### Returns
+///
+/// `Ok(())`, or [`BxAtlasError::InvalidArgument`] for `0`.
+pub fn set_max_requests(n: usize) -> Result<(), BxAtlasError> {
+    if n == 0 {
+        return Err(BxAtlasError::InvalidArgument(
+            "max requests must be at least 1".into(),
+        ));
+    }
+    *REQUESTS.lock().expect("requests lock") = Some(Arc::new(tokio::sync::Semaphore::new(n)));
+    Ok(())
+}
+
+/// The request semaphore: the one [`set_max_requests`] made, else one sized
+/// on first use from `BXATLAS_MAX_REQUESTS` or [`MAX_REQUESTS`].
 ///
 /// ### Returns
 ///
 /// The semaphore.
-fn requests() -> &'static tokio::sync::Semaphore {
-    REQUESTS.get_or_init(|| {
+fn requests() -> Arc<tokio::sync::Semaphore> {
+    let mut sem = REQUESTS.lock().expect("requests lock");
+    Arc::clone(sem.get_or_insert_with(|| {
         let n = std::env::var("BXATLAS_MAX_REQUESTS")
             .ok()
             .and_then(|v| v.parse().ok())
             .filter(|&n| n > 0)
             .unwrap_or(MAX_REQUESTS);
-        tokio::sync::Semaphore::new(n)
-    })
+        Arc::new(tokio::sync::Semaphore::new(n))
+    }))
 }
 
 /////////////
@@ -562,7 +585,7 @@ impl Experiment {
         path: &ObjectPath,
         range: Range<u64>,
     ) -> object_store::Result<Bytes> {
-        let _permit = requests().acquire().await.expect("never closed");
+        let _permit = requests().acquire_owned().await.expect("never closed");
         let b = self.store.get_range(path, range).await?;
         self.io.add(&b);
         Ok(b)
@@ -725,7 +748,7 @@ async fn get_ranges_split(
     let futs: Vec<_> = gets
         .iter()
         .map(|g| async move {
-            let _permit = requests().acquire().await.expect("never closed");
+            let _permit = requests().acquire_owned().await.expect("never closed");
             let b = store.get_range(path, g.clone()).await?;
             io.add(&b);
             Ok::<_, object_store::Error>(b)

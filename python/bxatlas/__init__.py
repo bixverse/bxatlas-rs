@@ -19,7 +19,7 @@ from ._bxatlas import auto_cell_order as _auto_cell_order
 from ._bxatlas import h5ad_to_store as _h5ad_to_store
 from ._bxatlas import ingest_store as _ingest_store
 from ._bxatlas import read_h5ad_frame as _read_h5ad_frame
-from ._bxatlas import set_max_requests as _set_max_requests
+from ._bxatlas import set_read_settings as _set_read_settings
 
 __all__ = [
     "Atlas",
@@ -27,7 +27,7 @@ __all__ = [
     "__version__",
     "ingest_h5ad",
     "materialise",
-    "set_max_requests",
+    "set_read_settings",
 ]
 
 ###########
@@ -646,18 +646,28 @@ def materialise(
 
 
 @beartype
-def set_max_requests(n: int) -> None:
-    """Set how many requests to object storage may be in flight at once.
+def set_read_settings(
+    preset: Literal["remote", "in_region"],
+    *,
+    max_requests: int | None = None,
+    coalesce_gap: int | None = None,
+) -> None:
+    """Set how reads talk to object storage, for the whole process.
 
-    One limit for the whole process, shared by every `Experiment` and `Atlas`.
-    Takes precedence over the `BXATLAS_MAX_REQUESTS` environment variable,
-    which takes precedence over the default of 32. The default suits a
-    laptop; on EC2 in the bucket's region use 128.
+    One setting shared by every `Experiment` and `Atlas`. Takes precedence over
+    the environment: `BXATLAS_READ_SETTINGS` (`remote` or `in_region`, default
+    `remote`), with `BXATLAS_MAX_REQUESTS` and `BXATLAS_COALESCE_GAP`
+    overriding single fields. The two values trade off: the best gap grows
+    with bandwidth times latency over the requests in flight.
 
     Args:
-        n: Requests in flight, at least 1.
+        preset: `"remote"` outside the bucket's region (a laptop), or
+            `"in_region"` on EC2 in the bucket's region.
+        max_requests: Requests in flight, at least 1; the preset's if `None`.
+        coalesce_gap: Chunk ranges at most this many bytes apart share one
+            request; the preset's if `None`.
     """
-    _set_max_requests(n)
+    _set_read_settings(preset, max_requests, coalesce_gap)
 
 
 @beartype

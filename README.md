@@ -136,10 +136,12 @@ eval "$(aws configure export-credentials --format env)"
 export AWS_REGION=eu-west-2
 ```
 
-Requests to S3 in flight at once default to 32, which suits a laptop. On EC2
-in the bucket's region use 128, with `BXATLAS_MAX_REQUESTS=128` or
-`bxatlas.set_max_requests(128)` (the call wins over the variable). A 1 %
-random cell subset then reads about 3x faster.
+Reads default to the `remote` settings, which suit a laptop. On EC2 in the
+bucket's region switch to `in_region`, with `BXATLAS_READ_SETTINGS=in_region`
+or `bxatlas.set_read_settings("in_region")` (the call wins over the
+variable). A setting pairs the requests in flight with the gap below which
+nearby chunks share one request; `max_requests` and `coalesce_gap` (or
+`BXATLAS_MAX_REQUESTS`, `BXATLAS_COALESCE_GAP`) override either.
 
 ## Development
 

@@ -7,7 +7,7 @@
 //! merged and long spans split (see [`get_ranges_split`]), and decodes them
 //! with the bixverse codec. Every request and the bytes it returned are
 //! counted, see [`IoStats`]. The API is synchronous; a process-wide tokio
-//! runtime drives the requests, at most [`MAX_REQUESTS`] at once.
+//! runtime drives the requests, as many at once as [`ReadSettings`] allows.
 
 use bixverse_sc_data::prelude::*;
 use bixverse_sc_data::store::chunk_index::StoreChunkIndex;
@@ -36,22 +36,11 @@ use crate::manifest::{MANIFEST_FILE, Manifest, Table};
 /// of its own. Not tuned.
 const SHARD_CONCURRENCY: usize = 16;
 
-/// Chunk ranges closer than this share one GET. Fetching a gap pays while it
-/// costs less than a request slot: bandwidth times latency over
-/// [`MAX_REQUESTS`], about 40 KB from a laptop to eu-west-2. At 1 MiB a 1 %
-/// random cell subset fetched whole shards, 75x the bytes it needed.
-const COALESCE_GAP: u64 = 64 * 1024;
-
-/// GETs in flight across the process, unless [`set_max_requests`] or
-/// `BXATLAS_MAX_REQUESTS` says otherwise. From a laptop, more than about 40
-/// open connections to S3 stall single GETs for seconds. On EC2 in the
-/// bucket's region 128 read a 1 % random subset 3x faster than 32.
-const MAX_REQUESTS: usize = 32;
-
 /// Longest GET; longer merged spans are split so they stream in parallel.
 const MAX_GET: u64 = 8 * 1024 * 1024;
 
-/// GETs queued per object; [`MAX_REQUESTS`] bounds how many run.
+/// GETs queued per object; [`ReadSettings::max_requests`] bounds how many
+/// run.
 const GET_CONCURRENCY: usize = 64;
 
 ///////////
@@ -89,53 +78,149 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, BxAtlasError> {
     Ok(RUNTIME.get().expect("set above"))
 }
 
-/// Bounds the GETs in flight across every experiment in the process: an atlas
-/// reads its experiments in parallel, so a per-read limit would multiply.
-static REQUESTS: Mutex<Option<Arc<tokio::sync::Semaphore>>> = Mutex::new(None);
+/// The settings in force and the semaphore that bounds GETs by them, shared
+/// by every experiment: an atlas reads its experiments in parallel, so a
+/// per-read limit would multiply.
+type Active = (ReadSettings, Arc<tokio::sync::Semaphore>);
 
-/// Set how many GETs may be in flight across the process.
+/// The active settings, `None` until the first read or
+/// [`set_read_settings`].
+static SETTINGS: Mutex<Option<Active>> = Mutex::new(None);
+
+/// Set how reads talk to object storage, for the whole process.
 ///
-/// Takes precedence over `BXATLAS_MAX_REQUESTS`, which takes precedence over
-/// [`MAX_REQUESTS`]. GETs already running finish under the old limit.
+/// Takes precedence over the environment, see [`ReadSettings`]. GETs already
+/// running finish under the old settings.
 ///
 /// ### Params
 ///
-/// * `n` - GETs in flight, at least 1
+/// * `settings` - A preset such as [`ReadSettings::IN_REGION`], or your own
 ///
 /// ### Returns
 ///
-/// `Ok(())`, or [`BxAtlasError::InvalidArgument`] for `0`.
-pub fn set_max_requests(n: usize) -> Result<(), BxAtlasError> {
-    if n == 0 {
-        return Err(BxAtlasError::InvalidArgument(
-            "max requests must be at least 1".into(),
-        ));
-    }
-    *REQUESTS.lock().expect("requests lock") = Some(Arc::new(tokio::sync::Semaphore::new(n)));
+/// `Ok(())`, or [`BxAtlasError::InvalidArgument`] for `max_requests == 0`.
+pub fn set_read_settings(settings: ReadSettings) -> Result<(), BxAtlasError> {
+    *SETTINGS.lock().expect("settings lock") = Some(activate(settings)?);
     Ok(())
 }
 
-/// The request semaphore: the one [`set_max_requests`] made, else one sized
-/// on first use from `BXATLAS_MAX_REQUESTS` or [`MAX_REQUESTS`].
+/// Check settings and size their semaphore.
+///
+/// ### Params
+///
+/// * `s` - The settings
 ///
 /// ### Returns
 ///
-/// The semaphore.
-fn requests() -> Arc<tokio::sync::Semaphore> {
-    let mut sem = REQUESTS.lock().expect("requests lock");
-    Arc::clone(sem.get_or_insert_with(|| {
-        let n = std::env::var("BXATLAS_MAX_REQUESTS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .filter(|&n| n > 0)
-            .unwrap_or(MAX_REQUESTS);
-        Arc::new(tokio::sync::Semaphore::new(n))
-    }))
+/// The settings and semaphore, or [`BxAtlasError::InvalidArgument`] for
+/// `max_requests == 0`.
+fn activate(s: ReadSettings) -> Result<Active, BxAtlasError> {
+    if s.max_requests == 0 {
+        return Err(BxAtlasError::InvalidArgument(
+            "max_requests must be at least 1".into(),
+        ));
+    }
+    Ok((s, Arc::new(tokio::sync::Semaphore::new(s.max_requests))))
+}
+
+/// The active settings: those of [`set_read_settings`], else read from the
+/// environment on first use.
+///
+/// ### Returns
+///
+/// The settings and their semaphore, or [`BxAtlasError::InvalidArgument`] for
+/// an environment variable that does not parse.
+fn active() -> Result<Active, BxAtlasError> {
+    let mut cur = SETTINGS.lock().expect("settings lock");
+    if cur.is_none() {
+        *cur = Some(activate(ReadSettings::from_env()?)?);
+    }
+    Ok(cur.clone().expect("set above"))
 }
 
 /////////////
 // Structs //
 /////////////
+
+/// How reads talk to object storage: one pair for the whole process, set with
+/// [`set_read_settings`] or from the environment.
+///
+/// The two fields trade off. Fetching a gap between two chunk ranges pays
+/// while it costs less than a request slot, so the best gap grows with
+/// bandwidth times latency over `max_requests`. Pick a preset for where the
+/// reader runs, or measure your own pair.
+///
+/// Without [`set_read_settings`], `BXATLAS_READ_SETTINGS` (`remote` or
+/// `in_region`) picks the preset, [`Self::REMOTE`] if unset, and
+/// `BXATLAS_MAX_REQUESTS` and `BXATLAS_COALESCE_GAP` override its fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadSettings {
+    /// GETs in flight across the process, at least 1.
+    pub max_requests: usize,
+    /// Chunk ranges at most this many bytes apart share one GET.
+    pub coalesce_gap: u64,
+}
+
+impl ReadSettings {
+    /// Outside the bucket's region, e.g. a laptop. More than about 40 open
+    /// connections from a laptop to S3 stall single GETs for seconds.
+    pub const REMOTE: Self = Self {
+        max_requests: 32,
+        coalesce_gap: 64 * 1024,
+    };
+
+    /// EC2 in the bucket's region. Tuned on a t2.2xlarge (about 100 MB/s);
+    /// an instance with more bandwidth may want a larger gap.
+    pub const IN_REGION: Self = Self {
+        max_requests: 256,
+        coalesce_gap: 16 * 1024,
+    };
+
+    /// A preset by name.
+    ///
+    /// ### Params
+    ///
+    /// * `name` - `"remote"` or `"in_region"`
+    ///
+    /// ### Returns
+    ///
+    /// The preset, or [`BxAtlasError::InvalidArgument`] for another name.
+    pub fn preset(name: &str) -> Result<Self, BxAtlasError> {
+        match name {
+            "remote" => Ok(Self::REMOTE),
+            "in_region" => Ok(Self::IN_REGION),
+            _ => Err(BxAtlasError::InvalidArgument(format!(
+                "unknown read settings '{name}', expected 'remote' or 'in_region'"
+            ))),
+        }
+    }
+
+    /// The settings the environment asks for, see [`ReadSettings`].
+    ///
+    /// ### Returns
+    ///
+    /// The settings, or [`BxAtlasError::InvalidArgument`] for a variable that
+    /// does not parse.
+    fn from_env() -> Result<Self, BxAtlasError> {
+        let var = |k: &str| std::env::var(k).ok();
+        let number = |k: &str, v: String| {
+            v.parse::<u64>().map_err(|_| {
+                BxAtlasError::InvalidArgument(format!("{k}={v} is not a whole number"))
+            })
+        };
+        let mut s = match var("BXATLAS_READ_SETTINGS") {
+            Some(name) => Self::preset(&name)?,
+            None => Self::REMOTE,
+        };
+        if let Some(v) = var("BXATLAS_MAX_REQUESTS") {
+            s.max_requests = number("BXATLAS_MAX_REQUESTS", v)? as usize;
+        }
+        if let Some(v) = var("BXATLAS_COALESCE_GAP") {
+            s.coalesce_gap = number("BXATLAS_COALESCE_GAP", v)?;
+        }
+        Ok(s)
+    }
+}
 
 /// Requests made and bytes received by one [`Experiment`] since it was opened.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -209,6 +294,7 @@ impl Experiment {
     ///
     /// The experiment, or an error for a missing or invalid manifest.
     pub fn open(url: &str) -> Result<Self, BxAtlasError> {
+        active()?;
         let rt = runtime()?;
         let (store, root) = store_for(url)?;
         let path = object_path(&root, MANIFEST_FILE)?;
@@ -585,8 +671,8 @@ impl Experiment {
         &self,
         path: &ObjectPath,
         range: Range<u64>,
-    ) -> object_store::Result<Bytes> {
-        let _permit = requests().acquire_owned().await.expect("never closed");
+    ) -> Result<Bytes, BxAtlasError> {
+        let _permit = active()?.1.acquire_owned().await.expect("never closed");
         let b = self.store.get_range(path, range).await?;
         self.io.add(&b);
         Ok(b)
@@ -708,7 +794,8 @@ where
     }
 }
 
-/// Fetch byte ranges of one object: ranges at most [`COALESCE_GAP`] apart
+/// Fetch byte ranges of one object: ranges at most
+/// [`ReadSettings::coalesce_gap`] apart
 /// share a span, and spans are cut into GETs of at most [`MAX_GET`].
 ///
 /// ### Params
@@ -727,12 +814,13 @@ async fn get_ranges_split(
     ranges: &[Range<u64>],
     io: &IoCounters,
 ) -> Result<Vec<Bytes>, BxAtlasError> {
+    let (settings, requests) = active()?;
     let mut sorted: Vec<&Range<u64>> = ranges.iter().collect();
     sorted.sort_unstable_by_key(|r| r.start);
     let mut spans: Vec<Range<u64>> = Vec::new();
     for r in sorted {
         match spans.last_mut() {
-            Some(s) if r.start <= s.end + COALESCE_GAP => s.end = s.end.max(r.end),
+            Some(s) if r.start <= s.end + settings.coalesce_gap => s.end = s.end.max(r.end),
             _ => spans.push(r.clone()),
         }
     }
@@ -746,10 +834,11 @@ async fn get_ranges_split(
         .collect();
     // collected first: a lazy `map` here trips the `Send` check of a spawned
     // readahead
+    let requests = &requests;
     let futs: Vec<_> = gets
         .iter()
         .map(|g| async move {
-            let _permit = requests().acquire_owned().await.expect("never closed");
+            let _permit = requests.acquire().await.expect("never closed");
             let b = store.get_range(path, g.clone()).await?;
             io.add(&b);
             Ok::<_, object_store::Error>(b)
@@ -1136,6 +1225,7 @@ mod tests {
         let rt = runtime().unwrap();
         rt.block_on(store.put(&path, data.clone().into())).unwrap();
         let m = MAX_GET;
+        let gap = active().unwrap().0.coalesce_gap;
         let ranges = vec![
             // straddles two GETs, out of order, far from the next one
             m - 100..m + 100,
@@ -1143,7 +1233,7 @@ mod tests {
             // overlaps the first, and one past the gap
             m - 50..m + 3000,
             20..30,
-            10 + COALESCE_GAP + 1..10 + COALESCE_GAP + 9,
+            10 + gap + 1..10 + gap + 9,
             // a span cut into three GETs
             5..n as u64,
         ];

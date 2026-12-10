@@ -655,15 +655,25 @@ fn store_dims(src: PathBuf) -> PyResult<(usize, usize)> {
     Ok((dims.total_cells, dims.total_genes))
 }
 
-/// Set how many GETs may be in flight across the process, see
-/// `remote::set_max_requests`.
+/// Set how reads talk to object storage for the whole process, see
+/// `remote::ReadSettings`.
 ///
 /// ### Params
 ///
-/// * `n` - GETs in flight, at least 1
+/// * `preset` - `"remote"` or `"in_region"`
+/// * `max_requests` - Overrides the preset's GETs in flight
+/// * `coalesce_gap` - Overrides the preset's gap in bytes
 #[pyfunction]
-fn set_max_requests(n: usize) -> PyResult<()> {
-    remote::set_max_requests(n).map_err(to_py)
+#[pyo3(signature = (preset, max_requests=None, coalesce_gap=None))]
+fn set_read_settings(
+    preset: &str,
+    max_requests: Option<usize>,
+    coalesce_gap: Option<u64>,
+) -> PyResult<()> {
+    let mut s = remote::ReadSettings::preset(preset).map_err(to_py)?;
+    s.max_requests = max_requests.unwrap_or(s.max_requests);
+    s.coalesce_gap = coalesce_gap.unwrap_or(s.coalesce_gap);
+    remote::set_read_settings(s).map_err(to_py)
 }
 
 /// Read an h5ad dataframe group.
@@ -702,7 +712,7 @@ fn _bxatlas(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(h5ad_to_store, m)?)?;
     m.add_function(wrap_pyfunction!(ingest_store, m)?)?;
     m.add_function(wrap_pyfunction!(read_h5ad_frame, m)?)?;
-    m.add_function(wrap_pyfunction!(set_max_requests, m)?)?;
+    m.add_function(wrap_pyfunction!(set_read_settings, m)?)?;
     m.add_function(wrap_pyfunction!(store_dims, m)?)?;
     Ok(())
 }

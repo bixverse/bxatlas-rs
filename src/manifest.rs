@@ -22,7 +22,7 @@ use crate::errors::BxAtlasError;
 
 /// Manifest schema version this build writes. It reads every version from 1
 /// up to this one.
-pub const MANIFEST_VERSION: u32 = 1;
+pub const MANIFEST_VERSION: u32 = 3;
 
 /// File name of the manifest inside an experiment.
 pub const MANIFEST_FILE: &str = "manifest.json";

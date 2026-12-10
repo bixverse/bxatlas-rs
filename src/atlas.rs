@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 
 use crate::errors::BxAtlasError;
 use crate::ingest::RNA;
-use crate::remote::{Experiment, csr_to_chunks, gather_rows, next_block, to_sc};
+use crate::remote::{Experiment, IoStats, csr_to_chunks, gather_rows, next_block, to_sc};
 
 ////////////
 // Consts //
@@ -327,6 +327,19 @@ impl Atlas {
             data_2,
             shape: (cells_to_keep.map_or(n_cells, IndexSet::len), genes.len()),
         })
+    }
+
+    /// Requests and bytes of every experiment opened so far.
+    ///
+    /// ### Returns
+    ///
+    /// One [`IoStats`] per experiment, in atlas order; zero for one not yet
+    /// opened.
+    pub fn io_stats(&self) -> Vec<IoStats> {
+        self.entries
+            .iter()
+            .map(|e| e.exp.get().map(Experiment::io_stats).unwrap_or_default())
+            .collect()
     }
 
     /// Experiments in the atlas.

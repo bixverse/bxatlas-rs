@@ -364,6 +364,24 @@ class Atlas:
 
     @property
     @beartype
+    def io_stats(self) -> pl.DataFrame:
+        """Requests and bytes the atlas has read so far, per experiment.
+
+        Counts the count reads (cells, genes, methods, materialise), each
+        experiment from its first touch. Metadata fetched at open and by `obs`
+        goes through separate readers and is not included.
+        """
+        stats = self._inner.io_stats()
+        return pl.DataFrame(
+            {
+                "name": self.experiments["name"],
+                "requests": [r for r, _ in stats],
+                "bytes": [b for _, b in stats],
+            }
+        )
+
+    @property
+    @beartype
     def presence(self) -> pl.DataFrame:
         """Which experiment measured which union gene: `experiment`, `gene_idx`.
 

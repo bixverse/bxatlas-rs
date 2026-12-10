@@ -81,6 +81,12 @@ Costs worth knowing before a GUI exposes a button:
   selection is a filter, not a range). On the GBM atlas that is about 2.3 GB
   for dejong2026 alone. Precomputed gene summaries at ingest would make the
   whole-experiment case free; subsets still pay.
+- Random subsets are expensive. On the GBM atlas (laptop over the
+  internet, 2026-12-10, not a benchmark) 20k random dejong2026 cells, 2 %
+  of it, fetched 2.95 GB of its 3.28 GB of shards, and AUCell on them took
+  as long as the plain read (119 s against 106 s). Coalescing gaps drag in
+  the neighbours. A GUI should subsample within a cell type or sample that
+  the cell order keeps together, not uniformly.
 - DGE and AUCell hold the selected cells in memory (AUCell streams in 50k-cell
   batches, DGE does not). Large groups should be subsampled; a `max_cells`
   argument is cheap to add if needed.

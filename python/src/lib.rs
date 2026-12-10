@@ -363,6 +363,19 @@ impl Atlas {
         Ok(genes.into_pyarray(py))
     }
 
+    /// Requests made and bytes received by the atlas readers so far.
+    ///
+    /// ### Returns
+    ///
+    /// `(requests, bytes)` per experiment, in atlas order.
+    fn io_stats(&self) -> Vec<(u64, u64)> {
+        self.inner
+            .io_stats()
+            .into_iter()
+            .map(|s| (s.requests, s.bytes))
+            .collect()
+    }
+
     /// Mann-Whitney DGE between two groups, see `methods::mann_whitney`.
     ///
     /// ### Params

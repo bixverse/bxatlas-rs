@@ -51,6 +51,29 @@ CREATE TABLE IF NOT EXISTS {CATALOGUE}.cells (
 );
 """
 
+###########
+# Helpers #
+###########
+
+
+@beartype
+def _sql_string(s: str) -> str:
+    """A quoted SQL string literal, for paths written into the ATTACH statement."""
+    return "'" + s.replace("'", "''") + "'"
+
+
+@beartype
+def _harmonised(obs: pl.DataFrame, name: str, source: str) -> pl.Expr:
+    """One harmonised column from obs as strings, null if obs lacks it."""
+    if source in obs.columns:
+        return pl.col(source).cast(pl.String).alias(name)
+    return pl.lit(None, pl.String).alias(name)
+
+
+#############
+# Catalogue #
+#############
+
 
 class Catalogue:
     """A DuckLake catalogue of experiments.
@@ -282,17 +305,3 @@ class Catalogue:
                 f"{changed['url'].to_list()}"
             )
         return atlas
-
-
-@beartype
-def _sql_string(s: str) -> str:
-    """A quoted SQL string literal, for paths written into the ATTACH statement."""
-    return "'" + s.replace("'", "''") + "'"
-
-
-@beartype
-def _harmonised(obs: pl.DataFrame, name: str, source: str) -> pl.Expr:
-    """One harmonised column from obs as strings, null if obs lacks it."""
-    if source in obs.columns:
-        return pl.col(source).cast(pl.String).alias(name)
-    return pl.lit(None, pl.String).alias(name)

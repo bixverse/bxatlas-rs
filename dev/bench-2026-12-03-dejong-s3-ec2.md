@@ -2,7 +2,7 @@
 
 First runs on real S3, read from an EC2 instance in the bucket's region.
 Same data, contenders and workloads as
-`dev/bench-2026-12-02-dejong-real-data-minio.md`, plus the first full-size
+`dev/archive/bench-2026-12-02-dejong-real-data-minio.md`, plus the first full-size
 Zarr and TileDB baseline. All four contenders matched their h5ad on the 1 %
 random subset before timing, at both sizes.
 

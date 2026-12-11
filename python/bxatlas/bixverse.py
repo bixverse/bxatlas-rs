@@ -24,6 +24,10 @@ CELLS_FILE = "counts_cells.bin"
 ARCHIVE_FILE = "counts.bxa"
 DB_FILE = "sc_duckdb.db"
 
+#############
+# Functions #
+#############
+
 
 @beartype
 def ingest_bixverse(

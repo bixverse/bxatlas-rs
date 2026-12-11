@@ -19,7 +19,11 @@ use std::sync::OnceLock;
 
 use crate::errors::BxAtlasError;
 use crate::ingest::RNA;
-use crate::remote::{Experiment, csr_to_chunks, gather_rows, next_block, to_sc};
+use crate::remote::{Experiment, IoStats, csr_to_chunks, gather_rows, next_block, to_sc};
+
+////////////
+// Consts //
+////////////
 
 /// Cells read and written per batch when materialising. Read memory scales
 /// with it; larger batches were no faster.
@@ -33,6 +37,13 @@ pub const DEFAULT_GENE_FILE_MEM_BYTES: usize = 2_000_000_000;
 pub const CELLS_FILE: &str = "counts_cells.bin";
 /// See [`CELLS_FILE`].
 pub const GENES_FILE: &str = "counts_genes.bin";
+
+/////////////
+// Structs //
+/////////////
+
+/// Per experiment: local cell indices, and the input position of each.
+pub(crate) type CellSplit = (Vec<Vec<usize>>, Vec<Vec<usize>>);
 
 /// One experiment as the catalogue describes it.
 #[derive(Clone, Debug)]
@@ -154,20 +165,7 @@ impl Atlas {
     where
         T: BixverseNumeric + FromPrimitive,
     {
-        let n_cells = self.n_cells();
-        if let Some(&cell) = cells.iter().find(|&&c| c >= n_cells) {
-            return Err(BxAtlasError::CellOutOfRange { cell, n_cells });
-        }
-
-        // per experiment: local cells, and the output row each one fills
-        let mut locals: Vec<Vec<usize>> = vec![Vec::new(); self.entries.len()];
-        let mut targets: Vec<Vec<usize>> = vec![Vec::new(); self.entries.len()];
-        for (row, &c) in cells.iter().enumerate() {
-            // last experiment starting at or before c; skips empty ones
-            let e = self.offsets.partition_point(|&o| o <= c) - 1;
-            locals[e].push(c - self.offsets[e]);
-            targets[e].push(row);
-        }
+        let (locals, targets) = self.split_cells(cells)?;
         let touched: Vec<usize> = (0..self.entries.len())
             .filter(|&e| !locals[e].is_empty())
             .collect();
@@ -179,9 +177,9 @@ impl Atlas {
                     .experiment(e)?
                     .read_cells::<T>(&locals[e], data_layer)?;
                 let map = &self.entries[e].meta.gene_map;
-                for g in &mut part.indices {
-                    *g = map[*g as usize];
-                }
+                part.indices
+                    .par_iter_mut()
+                    .for_each(|g| *g = map[*g as usize]);
                 Ok(part)
             })
             .collect::<Result<Vec<_>, BxAtlasError>>()?;
@@ -192,7 +190,7 @@ impl Atlas {
                 rows[row] = (part, j);
             }
         }
-        Ok(gather_rows(&rows, &parts, self.n_genes))
+        Ok(gather_rows(&rows, parts, self.n_genes))
     }
 
     /// Read universe genes from the experiments' gene-major copies into one
@@ -331,6 +329,67 @@ impl Atlas {
         })
     }
 
+    /// Requests and bytes of every experiment opened so far.
+    ///
+    /// ### Returns
+    ///
+    /// One [`IoStats`] per experiment, in atlas order; zero for one not yet
+    /// opened.
+    pub fn io_stats(&self) -> Vec<IoStats> {
+        self.entries
+            .iter()
+            .map(|e| e.exp.get().map(Experiment::io_stats).unwrap_or_default())
+            .collect()
+    }
+
+    /// Experiments in the atlas.
+    ///
+    /// ### Returns
+    ///
+    /// The count.
+    pub fn n_experiments(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Universe gene id of every local gene of an experiment.
+    ///
+    /// ### Params
+    ///
+    /// * `e` - Experiment position
+    ///
+    /// ### Returns
+    ///
+    /// The map, strictly increasing.
+    pub fn gene_map(&self, e: usize) -> &[u32] {
+        &self.entries[e].meta.gene_map
+    }
+
+    /// Split dense cell indices by experiment.
+    ///
+    /// ### Params
+    ///
+    /// * `cells` - Dense cell indices
+    ///
+    /// ### Returns
+    ///
+    /// Per experiment, the local cells and the position in `cells` of each,
+    /// or [`BxAtlasError::CellOutOfRange`].
+    pub(crate) fn split_cells(&self, cells: &[usize]) -> Result<CellSplit, BxAtlasError> {
+        let n_cells = self.n_cells();
+        if let Some(&cell) = cells.iter().find(|&&c| c >= n_cells) {
+            return Err(BxAtlasError::CellOutOfRange { cell, n_cells });
+        }
+        let mut locals: Vec<Vec<usize>> = vec![Vec::new(); self.entries.len()];
+        let mut targets: Vec<Vec<usize>> = vec![Vec::new(); self.entries.len()];
+        for (row, &c) in cells.iter().enumerate() {
+            // last experiment starting at or before c; skips empty ones
+            let e = self.offsets.partition_point(|&o| o <= c) - 1;
+            locals[e].push(c - self.offsets[e]);
+            targets[e].push(row);
+        }
+        Ok((locals, targets))
+    }
+
     /// Check universe gene ids.
     ///
     /// ### Params
@@ -360,7 +419,7 @@ impl Atlas {
     /// ### Returns
     ///
     /// Position in `genes` and local gene id of each measured gene.
-    fn local_genes(&self, e: usize, genes: &[usize]) -> (Vec<usize>, Vec<usize>) {
+    pub(crate) fn local_genes(&self, e: usize, genes: &[usize]) -> (Vec<usize>, Vec<usize>) {
         let map = &self.entries[e].meta.gene_map;
         genes
             .iter()
@@ -381,7 +440,7 @@ impl Atlas {
     /// disagrees with the catalogue on cells or genes, or with the atlas on
     /// the target size (the stored normalised layer would differ from the
     /// one the atlas derives).
-    fn experiment(&self, e: usize) -> Result<&Experiment, BxAtlasError> {
+    pub(crate) fn experiment(&self, e: usize) -> Result<&Experiment, BxAtlasError> {
         let entry = &self.entries[e];
         if let Some(exp) = entry.exp.get() {
             return Ok(exp);
@@ -495,6 +554,10 @@ pub fn materialise(
     )?;
     Ok(genes)
 }
+
+///////////////////////
+// SingleCellReading //
+///////////////////////
 
 impl SingleCellReading for Atlas {
     /// Read cells as chunks over the universe genes; the normalised layer is

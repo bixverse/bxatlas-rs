@@ -3,6 +3,10 @@
 use bixverse_sc_data::errors::ScDataErrors;
 use thiserror::Error;
 
+////////////
+// Errors //
+////////////
+
 /// Every error bxatlas returns.
 #[derive(Debug, Error)]
 pub enum BxAtlasError {
@@ -39,8 +43,8 @@ pub enum BxAtlasError {
     #[error("Object {0} does not match its manifest entry")]
     ObjectMismatch(String),
 
-    /// Error from the bixverse single cell methods (HVG, PCA).
-    #[cfg(feature = "order")]
+    /// Error from the bixverse single cell methods (HVG, PCA, DGE, AUCell).
+    #[cfg(any(feature = "order", feature = "methods"))]
     #[error(transparent)]
     Sc(#[from] bixverse_sc::errors::ScErrors),
 

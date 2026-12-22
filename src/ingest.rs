@@ -10,6 +10,7 @@
 
 use bixverse_sc_data::prelude::*;
 use bixverse_sc_data::store::gene_file::{GENE_FILE_BYTES_PER_NNZ, write_gene_file};
+use bixverse_sc_data::store::v4::ChunkCodec;
 use bixverse_sc_data::store::v5::v5_tail_start;
 use bixverse_sc_data::store::writer::{CellGeneSparseWriter, write_cell_chunks_parallel};
 use rayon::prelude::*;
@@ -31,6 +32,9 @@ use crate::manifest::{
 
 /// The only measurement the PoC writes.
 pub const RNA: &str = "rna";
+
+/// Body codec of the gene store.
+const GENE_CODEC: ChunkCodec = ChunkCodec::Lz4;
 
 /// Read buffer for hashing a finished shard.
 const HASH_BUF_BYTES: usize = 1 << 20;
@@ -313,6 +317,7 @@ pub fn ingest_store(
         src,
         &genes_path.to_string_lossy(),
         Some(DEFAULT_GENE_FILE_MEM_BYTES / GENE_FILE_BYTES_PER_NNZ),
+        GENE_CODEC,
         false,
     )?;
     let genes = GeneStore {

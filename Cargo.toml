@@ -13,9 +13,9 @@ publish = false
 name = "bxatlas"
 
 [dependencies]
-bixverse-core = { version = "0.14.0", default-features = false, optional = true }
-bixverse-sc = { version = "0.14.0", default-features = false, optional = true }
-bixverse-sc-data = { version = "0.14.0", default-features = false }
+bixverse-core = { version = "0.15.1", default-features = false, optional = true }
+bixverse-sc = { version = "0.15.1", default-features = false, optional = true }
+bixverse-sc-data = { version = "0.15.1", default-features = false }
 bytes = "1.12.2"
 faer = { version = "0.24.4", default-features = false, optional = true }
 futures = "0.3.34"

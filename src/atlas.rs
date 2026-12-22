@@ -9,6 +9,7 @@
 use bixverse_sc_data::prelude::*;
 use bixverse_sc_data::store::gene_file::{GENE_FILE_BYTES_PER_NNZ, write_gene_file};
 use bixverse_sc_data::store::reader::StoreDims;
+use bixverse_sc_data::store::v4::ChunkCodec;
 use bixverse_sc_data::store::writer::{CellGeneSparseWriter, write_cell_chunks_parallel};
 use indexmap::IndexSet;
 use num_traits::FromPrimitive;
@@ -550,6 +551,7 @@ pub fn materialise(
         &cell_path.to_string_lossy(),
         &out_dir.join(GENES_FILE).to_string_lossy(),
         Some(max_nnz),
+        ChunkCodec::Lz4,
         false,
     )?;
     Ok(genes)

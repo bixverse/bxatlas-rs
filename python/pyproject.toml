@@ -5,7 +5,9 @@ build-backend = "maturin"
 [project]
 name = "bxatlas"
 description = "Atlas-scale, cloud-first storage for single cell counts, built on the bixverse v5 format."
-license = { text = "MIT" }
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Gregor Lueg", email = "gregorlueg@me.com" },
     { name = "Mi Trinh", email = "mi.k.trinh@gmail.com" },
@@ -27,6 +29,7 @@ classifiers = [
 
 [project.urls]
 Repository = "https://github.com/bixverse/bxatlas-rs"
+Changelog = "https://github.com/bixverse/bxatlas-rs/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 bixverse = [

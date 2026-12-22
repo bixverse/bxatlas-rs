@@ -4,7 +4,7 @@
 //! Opening fetches `manifest.json` and nothing else. The first read that
 //! touches a shard fetches its header and tail (two ranged GETs) and keeps the
 //! chunk offsets. A read then fetches the chunks it needs, nearby ranges
-//! merged and long spans split (see [`get_ranges_split`]), and decodes them
+//! merged and long spans split (see `get_ranges_split`), and decodes them
 //! with the bixverse codec. Every request and the bytes it returned are
 //! counted, see [`IoStats`]. The API is synchronous; a process-wide tokio
 //! runtime drives the requests, as many at once as [`ReadSettings`] allows.

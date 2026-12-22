@@ -2,7 +2,7 @@
 //! out (`manifest.json`, `ms/rna/cells/<shard>.bx` and the gene-major
 //! `ms/rna/genes.bx`).
 //!
-//! PoC: one measurement (`rna`). Cells can be put in any order at ingest, see
+//! One measurement (`rna`) for now. Cells can be put in any order at ingest, see
 //! [`ingest_store`]. Shards are re-encoded from decoded cells rather than
 //! copied as compressed chunks. The caller writes
 //! `obs.parquet` and `ms/rna/var.parquet` before ingest; the manifest, written
@@ -30,7 +30,7 @@ use crate::manifest::{
 // Consts //
 ////////////
 
-/// The only measurement the PoC writes.
+/// The only measurement written so far.
 pub const RNA: &str = "rna";
 
 /// Body codec of the gene store. zstd is smaller and slower to decode than

@@ -1,13 +1,13 @@
 [package]
 name = "bxatlas-rs"
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 authors = ["Gregor Lueg <gregorlueg@me.com>", "Mi Trinh <mi.k.trinh@gmail.com>"]
 license = "MIT"
 description = "Atlas-scale, cloud-first storage for single cell counts, built on the bixverse v5 format"
 repository = "https://github.com/bixverse/bxatlas-rs"
 readme = "README.md"
-publish = false
+include = ["/src", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 
 [lib]
 name = "bxatlas"

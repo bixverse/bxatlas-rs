@@ -173,7 +173,7 @@ fn chain_centroids(centroids: MatRef<'_, f32>) -> Vec<usize> {
 /// ### Params
 ///
 /// * `src` - A cell-based v5 store
-/// * `n_clusters` - k-means centroids, `None` for [`N_CLUSTERS`] (at most
+/// * `n_clusters` - k-means centroids, `None` for `N_CLUSTERS` (at most
 ///   `n_cells`)
 /// * `seed` - Seed for the PCA and k-means
 ///

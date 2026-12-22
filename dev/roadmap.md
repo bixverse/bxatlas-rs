@@ -67,10 +67,10 @@ saved dependency.
 
 | Method | Upstream | Reader and reads | Gene space | Status |
 |---|---|---|---|---|
-| Mann-Whitney DGE, two groups | `calculate_dge_grps_mann_whitney` | `Atlas`, cell-major: the cells of both groups | union, then kept only where every experiment behind either group measured the gene; FDR recomputed over what is kept | this branch |
-| AUCell | `calculate_aucell_streaming` | each `Experiment`, cell-major: the selected cells | local: each cell is ranked among the genes its experiment measured; a set gene an experiment lacks is dropped for that experiment | this branch |
-| HVG per experiment | `get_hvg_vst` | each `Experiment`, gene-major: every gene, whole `genes.bx` | local, returned long with `gene_id` | this branch |
-| Pseudobulk by a column | `get_pseudo_bulked_counts_sparse` | `Atlas`, cell-major: the selected cells | union, plus a presence table; groups never cross experiments | this branch |
+| Mann-Whitney DGE, two groups | `calculate_dge_grps_mann_whitney` | `Atlas`, cell-major: the cells of both groups | union, then kept only where every experiment behind either group measured the gene; FDR recomputed over what is kept | built |
+| AUCell | `calculate_aucell_streaming` | each `Experiment`, cell-major: the selected cells | local: each cell is ranked among the genes its experiment measured; a set gene an experiment lacks is dropped for that experiment | built |
+| HVG per experiment | `get_hvg_vst` | each `Experiment`, gene-major: every gene, whole `genes.bx` | local, returned long with `gene_id` | built |
+| Pseudobulk by a column | `get_pseudo_bulked_counts_sparse` | `Atlas`, cell-major: the selected cells | union, plus a presence table; groups never cross experiments | built |
 | One vs rest markers | `calculate_dge_one_vs_rest_mann_whitney` | `Atlas`, cell-major | as two-group DGE | next |
 | Module scoring, VISION | `module_scoring`, `vision` | as AUCell | local | later |
 | Gene summaries (nnz, mean, var per experiment, per cell type) | none, new | at ingest, stored next to `var.parquet` | local | later, needs a format change |
@@ -105,7 +105,7 @@ Costs worth knowing before a GUI exposes a button:
    no new plumbing.
 3. **Gene summaries at ingest.** Per experiment `gene_stats.parquet` (nnz,
    mean, variance, VST standardised variance), listed in the manifest. Needs
-   a manifest version bump, see `AGENTS.md` on format changes.
+   a manifest version bump (now 1), see `AGENTS.md` on format changes.
 4. **Server shape.** Only once a GUI exists: whether a long-lived process
    keeps atlases open (shard indices are cached per `Experiment`, so a warm
    atlas saves the tail reads), and how a request is cancelled mid-read.

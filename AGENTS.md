@@ -12,8 +12,8 @@ of cells on object storage (S3), selected remotely, materialised locally for
 analysis. This is high-performance code. Every byte read from the bucket and
 every request counts.
 
-Structure (shape A PoC: ingest with cell order, atlas reads, materialise
-and a DuckLake catalogue):
+Structure (shape A: ingest with cell order, atlas reads, materialise and a
+DuckLake catalogue):
 
 - `src/`: the Rust core, crate `bxatlas-rs`, lib `bxatlas`.
   `manifest.rs` (experiment manifest), `ingest.rs` (`h5ad_to_store`
@@ -44,14 +44,15 @@ and a DuckLake catalogue):
   local `SingleCells` store and the h5ad obs / var reader; `bixverse-sc` and
   `bixverse-core` (optional, `order` feature) the HVG, PCA and k-means.
   Codec bugs get fixed there, not patched over here. Both `Cargo.toml`s ask
-  for the released 0.14.0 from crates.io (`StoreChunkIndex`, `u64` indptr).
+  for the released 0.15 from crates.io.
 
 The on-disk layout of an experiment, still open for discussion. Shape A
 (built) shards the cell-major counts into plain v5 stores. Genes are sorted
 by unversioned Ensembl id at ingest, so local gene `j` is row `j` of
 `var.parquet`. Cells are stored in the order chosen at ingest and
-`obs.parquet` follows it. Manifest version 3 lists every object, parquet
-included, with size and xxh3:
+`obs.parquet` follows it. Shards are lz4, `genes.bx` is zstd. Manifest
+version 1 lists every object, parquet included, with size and xxh3, and all
+of them are mandatory:
 
 ```text
 <experiment>/
@@ -62,6 +63,11 @@ included, with size and xxh3:
   ms/<measurement>/genes.bx
 ```
 
+The catalogue (`bxatlas.catalogue`) is a DuckLake database with its own schema
+version, in `bxcat.state`. DuckLake has no unique keys: every registration
+updates the one row of `state`, so concurrent ones conflict and are retried.
+Anything new that hands out ids has to go through that row.
+
 A materialised store (`bxatlas.materialise`) is a plain local bixverse
 store over the union of the genes its experiments measured:
 `counts_cells.bin`, `counts_genes.bin`, `obs.parquet`, `var.parquet` and
@@ -70,8 +76,8 @@ store over the union of the genes its experiments measured:
 ## Commands
 
 ```bash
-cargo build && cargo test --features order
-cargo fmt --check && cargo clippy --features order --all-targets -- -D warnings
+cargo build && cargo test --features order,methods
+cargo fmt --check && cargo clippy --features order,methods --all-targets -- -D warnings
 
 cd python
 uv sync                           # environment, dev group included

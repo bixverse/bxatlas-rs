@@ -89,8 +89,9 @@ print(pbmc3k["n_cells"], pbmc4k["n_cells"])
 # (credentials from the usual `AWS_*` variables). Opening reads each manifest
 # and var table and builds the union of the genes. Cells get a dense index
 # valid for this atlas: experiment `e` owns `first_cell[e]` to
-# `first_cell[e] + n_cells[e] - 1`. With a DuckLake catalogue,
-# `bxatlas.catalogue.Catalogue(...).atlas()` hands you the same object.
+# `first_cell[e] + n_cells[e] - 1`. With more than a
+# handful of experiments you want a catalogue, see `atlas_with_catalogue.py`.
+# It hands you the same object.
 
 # %%
 atlas = bxatlas.Atlas([work / "pbmc3k", work / "pbmc4k"])

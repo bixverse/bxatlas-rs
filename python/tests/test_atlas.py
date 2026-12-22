@@ -55,7 +55,7 @@ def atlas(tmp_path: Path) -> tuple[bxatlas.Atlas, np.ndarray, list[Path]]:
 def test_ingest_sorts_genes_and_writes_tables(tmp_path: Path) -> None:
     x = _write(tmp_path / "a.h5ad", GENES_A, 23, 1)
     m = bxatlas.ingest_h5ad(tmp_path / "a.h5ad", tmp_path / "exp", cells_per_shard=10)
-    assert m["format_version"] == 3
+    assert m["format_version"] == 1
     assert m["obs"]["path"] == "obs.parquet"
 
     var = pl.read_parquet(tmp_path / "exp" / m["measurements"]["rna"]["var"]["path"])
@@ -153,13 +153,17 @@ def test_materialise_tables(
         bxatlas.materialise(a, [40], tmp_path / "bad")
 
 
-def test_atlas_needs_tables(tmp_path: Path) -> None:
+def test_atlas_refuses_other_manifests(tmp_path: Path) -> None:
     _write(tmp_path / "a.h5ad", GENES_A, 5, 1)
     bxatlas.ingest_h5ad(tmp_path / "a.h5ad", tmp_path / "exp", cells_per_shard=10)
-    m = json.loads((tmp_path / "exp" / "manifest.json").read_text())
+    path = tmp_path / "exp" / "manifest.json"
+    m = json.loads(path.read_text())
+    path.write_text(json.dumps(m | {"format_version": 3}))
+    with pytest.raises(RuntimeError, match="format version 3, this build reads 1"):
+        bxatlas.Atlas([tmp_path / "exp"])
     del m["obs"]
-    (tmp_path / "exp" / "manifest.json").write_text(json.dumps(m))
-    with pytest.raises(ValueError, match="re-ingest"):
+    path.write_text(json.dumps(m))
+    with pytest.raises(RuntimeError, match="missing field `obs`"):
         bxatlas.Atlas([tmp_path / "exp"])
 
 

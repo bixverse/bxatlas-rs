@@ -287,20 +287,16 @@ class Atlas:
         """Open the manifests and gene tables of the experiments.
 
         Args:
-            experiments: Experiment roots, in dense cell index order. Each needs
-                a `var.parquet` (manifest version 3).
+            experiments: Experiment roots, in dense cell index order.
 
         Raises:
-            ValueError: If an experiment has no obs or var table, or the
-                experiments differ in their log-CPM target size.
-            RuntimeError: If a table does not match its manifest entry.
+            ValueError: If the experiments differ in their log-CPM target size.
+            RuntimeError: If a manifest is unreadable or of another version, or
+                a table does not match its manifest entry.
         """
         self._urls = [str(u).rstrip("/") for u in experiments]
         self._exps = [_Experiment(u) for u in self._urls]
         manifests = [json.loads(e.manifest_json()) for e in self._exps]
-        for url, m in zip(self._urls, manifests, strict=True):
-            if m.get("obs") is None:
-                raise ValueError(f"{url}: no obs table, re-ingest it")
         vars_ = [pl.read_parquet(e.read_table("var")) for e in self._exps]
         targets = {m["measurements"]["rna"]["target_size"] for m in manifests}
         if len(targets) > 1:

@@ -573,18 +573,14 @@ impl Experiment {
     /// ### Returns
     ///
     /// The gene store's index and one buffer per entry of `genes`, or an
-    /// error for an experiment without a gene store or a gene out of range.
+    /// error for a gene out of range.
     fn fetch_genes(
         &self,
         genes: &[usize],
         next: &[usize],
     ) -> Result<(&StoreChunkIndex, Vec<Bytes>), BxAtlasError> {
         let ms = self.manifest.measurement(RNA)?;
-        let Some(store) = ms.genes.as_ref() else {
-            return Err(BxAtlasError::InvalidArgument(
-                "experiment has no gene store; reingest it".into(),
-            ));
-        };
+        let store = &ms.genes;
         if let Some(&g) = genes.iter().chain(next).find(|&&g| g >= ms.n_genes) {
             return Err(BxAtlasError::InvalidArgument(format!(
                 "gene {g} out of range for {} genes",
@@ -1082,7 +1078,7 @@ impl SingleCellReading for Experiment {
 mod tests {
     use super::*;
     use crate::ingest::ingest_store;
-    use crate::ingest::tests::write_source;
+    use crate::ingest::tests::{write_source, write_tables};
     use crate::manifest::OBS_FILE;
     use std::fs;
     use std::path::Path;
@@ -1102,6 +1098,7 @@ mod tests {
         let src = dir.path().join("src.bx");
         write_source(&src, n_cells, 13);
         let out = dir.path().join("exp");
+        write_tables(&out);
         ingest_store(&src.to_string_lossy(), &out, cps, None, None).unwrap();
         (dir, src.to_string_lossy().into_owned(), out)
     }
@@ -1245,12 +1242,12 @@ mod tests {
         let src = dir.path().join("src.bx");
         write_source(&src, 4, 3);
         let out = dir.path().join("exp");
-        fs::create_dir_all(&out).unwrap();
+        write_tables(&out);
         fs::write(out.join(OBS_FILE), b"parquet bytes").unwrap();
         ingest_store(&src.to_string_lossy(), &out, 2, None, None).unwrap();
 
         let e = Experiment::open(&out.to_string_lossy()).unwrap();
-        let obs = e.manifest().obs.clone().unwrap();
+        let obs = e.manifest().obs.clone();
         assert_eq!(&e.read_table(&obs).unwrap()[..], b"parquet bytes");
 
         // same size, one byte flipped

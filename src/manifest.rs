@@ -2,14 +2,13 @@
 //! exists. Every other object is found through it, never through a bucket
 //! listing.
 //!
-//! Draft schema, PoC only. Each measurement's counts are shards: plain v5 cell
-//! stores of `cells_per_shard` cells (the last one may be shorter), so global
-//! cell `i` lives in shard `i / cells_per_shard`. From version 2 a measurement
-//! may also carry a gene-major copy of all its cells in one v5 gene store.
-//! From version 3 the experiment may list `obs.parquet` and each measurement
-//! its `var.parquet`; local gene `j` is row `j` of var, sorted by gene id.
+//! Each measurement's counts are shards: plain v5 cell stores of
+//! `cells_per_shard` cells (the last one may be shorter), so global cell `i`
+//! lives in shard `i / cells_per_shard`. Next to them sit a gene-major copy of
+//! all cells in one v5 gene store and `var.parquet`; local gene `j` is row `j`
+//! of var, sorted by gene id. The experiment holds one `obs.parquet`.
 //!
-//! Builds refuse manifests newer than they know; this build reads 1 to 3.
+//! Builds refuse manifests of any version but [`MANIFEST_VERSION`].
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -20,9 +19,8 @@ use crate::errors::BxAtlasError;
 // Consts //
 ////////////
 
-/// Manifest schema version this build writes. It reads every version from 1
-/// up to this one.
-pub const MANIFEST_VERSION: u32 = 3;
+/// Manifest schema version this build reads and writes.
+pub const MANIFEST_VERSION: u32 = 1;
 
 /// File name of the manifest inside an experiment.
 pub const MANIFEST_FILE: &str = "manifest.json";
@@ -49,12 +47,10 @@ pub struct Measurement {
     pub target_size: f32,
     /// The cell-major shards, in cell order.
     pub shards: Vec<Shard>,
-    /// The gene-major copy of all cells, absent before version 2.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub genes: Option<GeneStore>,
-    /// Gene metadata, absent before version 3.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub var: Option<Table>,
+    /// The gene-major copy of all cells.
+    pub genes: GeneStore,
+    /// Gene metadata.
+    pub var: Table,
 }
 
 /// A metadata table (parquet), read whole.
@@ -111,9 +107,8 @@ pub struct Manifest {
     pub n_cells: usize,
     /// One entry per modality, keyed by name (`rna`, `adt`, ...).
     pub measurements: BTreeMap<String, Measurement>,
-    /// Cell metadata, absent before version 3.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub obs: Option<Table>,
+    /// Cell metadata.
+    pub obs: Table,
 }
 
 impl Manifest {
@@ -128,14 +123,16 @@ impl Manifest {
     /// The manifest, or [`BxAtlasError::ManifestInvalid`] when a version,
     /// cell count or shard layout does not add up.
     pub fn from_json(bytes: &[u8]) -> Result<Self, BxAtlasError> {
-        let m: Self = serde_json::from_slice(bytes)?;
         let bad = |why: String| Err(BxAtlasError::ManifestInvalid(why));
-        if !(1..=MANIFEST_VERSION).contains(&m.format_version) {
+        // the version goes first: another version may not match the schema
+        let raw: serde_json::Value = serde_json::from_slice(bytes)?;
+        let version = &raw["format_version"];
+        if *version != MANIFEST_VERSION {
             return bad(format!(
-                "format version {}, this build reads 1 to {MANIFEST_VERSION}",
-                m.format_version
+                "format version {version}, this build reads {MANIFEST_VERSION}"
             ));
         }
+        let m: Self = serde_json::from_value(raw)?;
         for (name, ms) in &m.measurements {
             if ms.cells_per_shard == 0 {
                 return bad(format!("{name}: zero cells per shard"));
@@ -151,7 +148,7 @@ impl Manifest {
                     return bad(format!("{name}: shard {i} tail past its end"));
                 }
             }
-            if ms.genes.as_ref().is_some_and(|g| g.tail_start > g.size) {
+            if ms.genes.tail_start > ms.genes.size {
                 return bad(format!("{name}: gene store tail past its end"));
             }
             let total: usize = ms.shards.iter().map(|s| s.n_cells).sum();
@@ -198,7 +195,7 @@ impl Manifest {
 mod tests {
     use super::*;
 
-    /// A one-shard manifest at a given version, without a gene store.
+    /// A one-shard manifest at a given version.
     ///
     /// ### Params
     ///
@@ -207,53 +204,61 @@ mod tests {
     /// ### Returns
     ///
     /// The JSON.
-    fn json(version: u32) -> String {
-        format!(
-            r#"{{"format_version": {version}, "n_cells": 3, "measurements": {{"rna": {{
+    fn json(version: u32) -> serde_json::Value {
+        let table = |path: &str| serde_json::json!({"path": path, "size": 7, "xxh3": "00"});
+        serde_json::json!({
+            "format_version": version,
+            "n_cells": 3,
+            "obs": table(OBS_FILE),
+            "measurements": {"rna": {
                 "n_genes": 4, "cells_per_shard": 3, "target_size": 0.0,
-                "shards": [{{"path": "ms/rna/cells/000000.bx", "n_cells": 3,
-                             "size": 100, "xxh3": "00", "tail_start": 90}}]}}}}}}"#
-        )
+                "shards": [{"path": "ms/rna/cells/000000.bx", "n_cells": 3,
+                            "size": 100, "xxh3": "00", "tail_start": 90}],
+                "genes": {"path": "ms/rna/genes.bx", "size": 10, "xxh3": "00",
+                          "tail_start": 9},
+                "var": table("ms/rna/var.parquet"),
+            }},
+        })
     }
 
     #[test]
-    fn test_manifest_reads_version_1_without_genes() {
-        let m = Manifest::from_json(json(1).as_bytes()).unwrap();
-        assert_eq!(m.format_version, 1);
-        assert!(m.measurement("rna").unwrap().genes.is_none());
-        // a manifest without a gene store writes no `genes` key
-        let back = String::from_utf8(m.to_json().unwrap()).unwrap();
-        assert!(!back.contains("\"genes\""));
+    fn test_manifest_round_trip() {
+        let m = Manifest::from_json(json(MANIFEST_VERSION).to_string().as_bytes()).unwrap();
+        assert_eq!(m.obs.path, OBS_FILE);
+        assert_eq!(Manifest::from_json(&m.to_json().unwrap()).unwrap(), m);
     }
 
     #[test]
-    fn test_manifest_rejects_future_version_and_bad_gene_tail() {
-        let err = Manifest::from_json(json(MANIFEST_VERSION + 1).as_bytes());
-        assert!(matches!(err, Err(BxAtlasError::ManifestInvalid(_))));
-
-        let mut m = Manifest::from_json(json(2).as_bytes()).unwrap();
-        m.measurements.get_mut("rna").unwrap().genes = Some(GeneStore {
-            path: "ms/rna/genes.bx".into(),
-            size: 10,
-            xxh3: "00".into(),
-            tail_start: 11,
-        });
-        let err = Manifest::from_json(&m.to_json().unwrap());
-        assert!(matches!(err, Err(BxAtlasError::ManifestInvalid(_))));
+    fn test_manifest_rejects_other_versions() {
+        for v in [0, 2, 3] {
+            let mut m = json(v);
+            m.as_object_mut().unwrap().remove("obs");
+            let err = Manifest::from_json(m.to_string().as_bytes());
+            assert!(matches!(err, Err(BxAtlasError::ManifestInvalid(_))), "{v}");
+        }
     }
 
     #[test]
-    fn test_manifest_v3_tables_round_trip() {
-        let mut m = Manifest::from_json(json(3).as_bytes()).unwrap();
-        assert!(m.obs.is_none() && m.measurement("rna").unwrap().var.is_none());
-        let table = |path: &str| Table {
-            path: path.into(),
-            size: 7,
-            xxh3: "0123456789abcdef".into(),
+    fn test_manifest_rejects_missing_tables_and_gene_store() {
+        let mut no_obs = json(MANIFEST_VERSION);
+        no_obs.as_object_mut().unwrap().remove("obs");
+        let without = |key: &str| {
+            let mut m = json(MANIFEST_VERSION);
+            let rna = m["measurements"]["rna"].as_object_mut().unwrap();
+            rna.remove(key).unwrap();
+            m
         };
-        m.obs = Some(table(OBS_FILE));
-        m.measurements.get_mut("rna").unwrap().var = Some(table("ms/rna/var.parquet"));
-        let back = Manifest::from_json(&m.to_json().unwrap()).unwrap();
-        assert_eq!(back, m);
+        for m in [no_obs, without("genes"), without("var")] {
+            let err = Manifest::from_json(m.to_string().as_bytes());
+            assert!(matches!(err, Err(BxAtlasError::ManifestJson(_))), "{m}");
+        }
+    }
+
+    #[test]
+    fn test_manifest_rejects_bad_gene_tail() {
+        let mut m = json(MANIFEST_VERSION);
+        m["measurements"]["rna"]["genes"]["tail_start"] = 11.into();
+        let err = Manifest::from_json(m.to_string().as_bytes());
+        assert!(matches!(err, Err(BxAtlasError::ManifestInvalid(_))));
     }
 }

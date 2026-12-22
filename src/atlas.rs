@@ -686,7 +686,7 @@ impl SingleCellReading for Atlas {
 mod tests {
     use super::*;
     use crate::ingest::ingest_store;
-    use crate::ingest::tests::write_source;
+    use crate::ingest::tests::{write_source, write_tables};
     use std::path::PathBuf;
 
     /// Two experiments over a 20-gene universe: 23 cells on genes 0..13 and
@@ -705,6 +705,7 @@ mod tests {
             let src = dir.path().join(format!("src{i}.bx"));
             write_source(&src, n_cells, gene_map.len());
             let out: PathBuf = dir.path().join(format!("exp{i}"));
+            write_tables(&out);
             ingest_store(&src.to_string_lossy(), &out, 5, None, None).unwrap();
             srcs.push(src.to_string_lossy().into_owned());
             refs.push(ExperimentRef {

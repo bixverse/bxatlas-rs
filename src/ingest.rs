@@ -33,8 +33,9 @@ use crate::manifest::{
 /// The only measurement the PoC writes.
 pub const RNA: &str = "rna";
 
-/// Body codec of the gene store.
-const GENE_CODEC: ChunkCodec = ChunkCodec::Lz4;
+/// Body codec of the gene store. zstd is smaller and slower to decode than
+/// lz4, which pays off when the store is read over a slow link.
+const GENE_CODEC: ChunkCodec = ChunkCodec::Zstd;
 
 /// Read buffer for hashing a finished shard.
 const HASH_BUF_BYTES: usize = 1 << 20;

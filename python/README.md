@@ -1,3 +1,7 @@
+[![PyPI](https://img.shields.io/pypi/v/bxatlas.svg)](https://pypi.org/project/bxatlas/)
+[![Docs](https://img.shields.io/badge/docs-latest-blue.svg)](https://bixverse.github.io/bxatlas-rs/)
+[![CI](https://github.com/bixverse/bxatlas-rs/actions/workflows/python-test.yml/badge.svg)](https://github.com/bixverse/bxatlas-rs/actions/workflows/python-test.yml)
+
 # bxatlas
 
 Atlas-scale, cloud-first storage for single cell counts, in Rust
@@ -36,7 +40,7 @@ bxatlas.materialise(atlas, cells, "donor_2/")
 ```
 
 Two vignettes run on public PBMC data:
-[two batches as an atlas](https://github.com/bixverse/bxatlas-rs/blob/main/python/docs/vignettes/pbmc_two_batches.py)
+[two batches as an atlas](https://bixverse.github.io/bxatlas-rs/vignettes/pbmc_two_batches/)
 and
-[an atlas with a catalogue](https://github.com/bixverse/bxatlas-rs/blob/main/python/docs/vignettes/atlas_with_catalogue.py),
+[an atlas with a catalogue](https://bixverse.github.io/bxatlas-rs/vignettes/atlas_with_catalogue/),
 S3 and Postgres setup included.

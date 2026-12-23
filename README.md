@@ -1,3 +1,9 @@
+[![CI](https://github.com/bixverse/bxatlas-rs/actions/workflows/test.yml/badge.svg)](https://github.com/bixverse/bxatlas-rs/actions/workflows/test.yml)
+[![Crates.io](https://img.shields.io/crates/v/bxatlas-rs.svg)](https://crates.io/crates/bxatlas-rs)
+[![PyPI](https://img.shields.io/pypi/v/bxatlas.svg)](https://pypi.org/project/bxatlas/)
+[![docs.rs](https://img.shields.io/docsrs/bxatlas-rs)](https://docs.rs/bxatlas-rs)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
 # bxatlas-rs
 
 ---
@@ -95,8 +101,10 @@ hvg = methods.hvg(atlas)                # long form, per experiment
 bxatlas.materialise(atlas, t_cells, "t_cells/")
 ```
 
-The vignette `python/docs/vignettes/pbmc_two_batches.py` runs the full loop
-on the two PBMC batches from bixverse-data.
+The
+[PBMC vignette](https://bixverse.github.io/bxatlas-rs/vignettes/pbmc_two_batches/)
+runs the full loop on the two PBMC batches from bixverse-data. All Python docs
+are at <https://bixverse.github.io/bxatlas-rs/>.
 
 ## Set up a catalogue
 
@@ -121,7 +129,9 @@ The catalogue is an index: it copies gene ids and harmonised cell columns and
 never touches your experiments. A `.ducklake` file takes one writing process
 or many read-only ones (`read_only=True`). For a team, put the metadata in
 Postgres and the rest on S3.
-`python/docs/vignettes/atlas_with_catalogue.py` walks through all of it.
+The
+[catalogue vignette](https://bixverse.github.io/bxatlas-rs/vignettes/atlas_with_catalogue/)
+walks through all of it.
 
 ## Choices at ingest
 

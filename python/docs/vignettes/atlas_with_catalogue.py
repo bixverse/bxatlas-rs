@@ -19,9 +19,10 @@
 # snapshots) lives in a database, a local file or Postgres, and the rows live
 # in parquet files under a data path, locally or on S3.
 #
-# This runs locally on the two PBMC batches from the other vignette. The last
-# section has the S3 and Postgres version. You need the `catalogue` extra, and
-# anndata to touch up the h5ad files.
+# This runs locally on the two PBMC batches from
+# [the other vignette](https://bixverse.github.io/bxatlas-rs/vignettes/pbmc_two_batches/).
+# The last section has the S3 and Postgres version. You need the `catalogue`
+# extra, and anndata to touch up the h5ad files.
 
 # %%
 import tarfile
@@ -56,7 +57,7 @@ root = Path(tempfile.mkdtemp(prefix="bxatlas_catalogue_"))
 # calls them:
 
 # %%
-print(CELL_COLUMNS)
+CELL_COLUMNS
 
 # %% [markdown]
 # Renames are cheap, you can map them when you register. Values are on you.
@@ -97,7 +98,8 @@ cat = Catalogue(root / "atlas.ducklake", root / "catalogue_data")
 # these cells yet.
 #
 # The url goes into the catalogue as you write it, and that's what everyone
-# opens later. Use absolute paths or `s3://` urls.
+# opens later. Use absolute paths or `s3://` urls. (Only the output below is
+# shortened, this one lives in a temp directory.)
 
 # %%
 for name in ASSAY:
@@ -105,7 +107,8 @@ for name in ASSAY:
         root / "experiments" / name,
         obs_columns={"donor_id": "Individual", "sample_id": "Sample"},
     )
-print(cat.experiments())
+shorten = pl.col("url").str.replace(f"{root}/", "", literal=True)
+cat.experiments().with_columns(shorten)
 
 # %% [markdown]
 # ## Ask questions
@@ -115,26 +118,22 @@ print(cat.experiments())
 # connection. None of this touches a count.
 
 # %%
-print(
-    cat.con.sql("""
+cat.con.sql("""
         SELECT url.split('/')[-1] AS experiment, assay_ontology_term_id, count(*) AS n
         FROM bxcat.cells JOIN bxcat.experiments USING (experiment_id)
         GROUP BY ALL ORDER BY ALL
     """).pl()
-)
 
 # %% [markdown]
 # Which experiments measured CD3E and MS4A1? Ids are unversioned Ensembl.
 
 # %%
-print(
-    cat.con.sql("""
+cat.con.sql("""
         SELECT gene_id, list(experiment_id ORDER BY experiment_id) AS experiments
         FROM bxcat.experiment_genes
         WHERE gene_id IN ('ENSG00000198851', 'ENSG00000156738')
         GROUP BY gene_id ORDER BY gene_id
     """).pl()
-)
 
 # %% [markdown]
 # ## Select cells, get an atlas
@@ -150,8 +149,8 @@ atlas, cells = cat.select(
     "WHERE tissue_ontology_term_id = ? AND assay_ontology_term_id = ?",
     ["UBERON:0000178", "EFO:0009899"],
 )
-print(atlas.experiments.select("name", "n_cells"), len(cells))
 bxatlas.materialise(atlas, cells, root / "blood_v2")
+atlas.experiments.select("name", "n_cells")
 
 # %% [markdown]
 # No SQL needed if you want whole experiments: `cat.atlas()` opens all of them,
@@ -174,7 +173,7 @@ bxatlas.ingest_h5ad(
 try:
     cat.atlas()
 except ValueError as e:
-    print(e)
+    print(str(e).replace(f"{root}/", ""))
 
 # %% [markdown]
 # Remove it and register it again. It gets a new id, old ones are never
@@ -186,7 +185,7 @@ cat.register(
     root / "experiments" / "pbmc3k",
     obs_columns={"donor_id": "Individual", "sample_id": "Sample"},
 )
-print(cat.experiments().select("experiment_id", "n_cells"))
+cat.experiments().select("experiment_id", "n_cells")
 
 # %% [markdown]
 # On a shared atlas, don't overwrite. Ingest into a new directory
@@ -200,12 +199,15 @@ print(cat.experiments().select("experiment_id", "n_cells"))
 
 # %%
 log = cat.snapshots()
-print(log)
 cat.con.close()
+log.select("snapshot_id", pl.col("message").str.replace(f"{root}/", "", literal=True))
 
+# %% [markdown]
+# Three back is before the re-ingest, with the old id 0:
+
+# %%
 pinned = Catalogue(root / "atlas.ducklake", snapshot=int(log["snapshot_id"][-3]))
-print(pinned.experiments().select("experiment_id", "n_cells"))
-pinned.con.close()
+pinned.experiments().select("experiment_id", "n_cells")
 
 # %% [markdown]
 # A pinned catalogue is read-only. For the latest state without write access,
@@ -213,9 +215,9 @@ pinned.con.close()
 # read-only ones, not both, so close the connection when you're done writing.
 
 # %%
+pinned.con.close()
 reader = Catalogue(root / "atlas.ducklake", read_only=True)
-print(reader.con.sql("SELECT count(*) AS n_cells FROM bxcat.cells").pl())
-assert isinstance(reader.experiments(), pl.DataFrame)
+reader.con.sql("SELECT count(*) AS n_cells FROM bxcat.cells").pl()
 
 # %% [markdown]
 # ## On S3, for a team

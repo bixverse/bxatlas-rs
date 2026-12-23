@@ -36,6 +36,9 @@ DuckLake catalogue):
   var before Rust writes the manifest that hashes them. Python writes every
   parquet file with polars; Rust takes no parquet dependency. Its own cargo
   workspace root, so a root `cargo test` never compiles pyo3.
+- `python/docs/` and `python/mkdocs.yml`: the documentation site, deployed to
+  GitHub Pages from `main` by `python-docs.yml`. The API pages come from the
+  docstrings.
 - `benchmarks/`: fair comparisons against other storage, Zarr on S3 first.
   The protocol is in `benchmarks/README.md`. Read it before running anything.
 - `dev/`: design proposals and agent handovers, see `dev/README.md`. The
@@ -85,6 +88,12 @@ uv run maturin develop --release  # build the extension into the venv
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
 uv run ty check
+
+# docs: the vignette `.py` is the source, commit the executed `.ipynb` with it
+uv sync --all-groups
+uv run maturin develop --release
+uv run --no-sync python dev/vignettes.py execute   # `check` finds stale ones
+uv run --no-sync mkdocs build --strict
 ```
 
 HDF5: the Python bindings build libhdf5 from source (`hdf5-static`), so

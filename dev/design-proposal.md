@@ -55,10 +55,10 @@ map). The v5 container (`store/v5.rs`) is now the starting point.
     var.parquet              Ensembl id, symbol, Ensembl release
     cells.bx                 cell-major counts, fragmented (shape A:
                              cells/NNNNNN.bx, one v5 store per shard)
-    genes.bx                 gene-major counts (optional, see section 6)
+    genes.bx                 gene-major counts, zstd
 ```
 
-Built so far (manifest version 3): h5ad ingest writes `obs.parquet` as the
+Built so far (manifest version 1, the PoC versions 1 to 3 are gone): h5ad ingest writes `obs.parquet` as the
 h5ad obs in cell order (index as `cell_id`, categoricals as strings) and
 `var.parquet` as `gene_id` (unversioned Ensembl id, ascending, unique),
 `var_index` (the h5ad var name) and the other var columns. Counts are
@@ -216,9 +216,14 @@ dense sorted union of its experiments at open; `cells` carries
 `cell_type_ontology_term_id`, `tissue_ontology_term_id`,
 `assay_ontology_term_id`, `donor_id`, `sample_id`, nullable; the atlas still
 fetches each manifest, so no `shards` table yet. `register` and `remove` are
-one snapshot each. A re-ingested experiment is refused until it is removed
-and registered again, since `local_row` follows the cell order it was copied
-from, and a removed experiment's `experiment_id` is never reused.
+one snapshot each, with a commit message. A re-ingested experiment is refused
+until it is removed and registered again, since `local_row` follows the cell
+order it was copied from. Ids come from a counter row (`state`) that every
+registration updates: DuckLake has no unique keys and lets two inserts of the
+same id commit, while two updates of one row conflict (duckdb 2.0.1). `cells`
+and `experiment_genes` are partitioned by experiment. A catalogue opens
+read-only or pinned to a snapshot. `shards` and gene summaries wait until
+opening many experiments on S3 is timed (decided 2026-12-22).
 `select(sql)` returns an `Atlas` over the experiments the cells come from
 plus dense indices for `materialise`.
 

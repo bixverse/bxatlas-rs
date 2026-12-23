@@ -5,7 +5,9 @@ build-backend = "maturin"
 [project]
 name = "bxatlas"
 description = "Atlas-scale, cloud-first storage for single cell counts, built on the bixverse v5 format."
-license = { text = "MIT" }
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Gregor Lueg", email = "gregorlueg@me.com" },
     { name = "Mi Trinh", email = "mi.k.trinh@gmail.com" },
@@ -19,6 +21,7 @@ dependencies = [
 ]
 dynamic = ["version"]
 classifiers = [
+    "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
     "Programming Language :: Rust",
     "Programming Language :: Python :: Implementation :: CPython",
@@ -26,7 +29,9 @@ classifiers = [
 ]
 
 [project.urls]
+Documentation = "https://bixverse.github.io/bxatlas-rs/"
 Repository = "https://github.com/bixverse/bxatlas-rs"
+Changelog = "https://github.com/bixverse/bxatlas-rs/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 bixverse = [
@@ -50,6 +55,22 @@ dev = [
     "ruff>=0.9",
     "ty>=0.0.1",
 ]
+# mkdocstrings reads the installed package: `maturin develop --release` before
+# `mkdocs build`.
+docs = [
+    "mkdocs>=1.6",
+    "mkdocs-jupyter>=0.25",
+    "mkdocs-material>=9.5",
+    "mkdocstrings[python]>=0.27",
+]
+# Executes `docs/vignettes/*.py` into their `.ipynb` twins: `dev/vignettes.py`.
+vignettes = [
+    "ipykernel>=6.29",
+    "jupytext>=1.16",
+    "matplotlib>=3.8",
+    "nbclient>=0.10",
+    "nbformat>=5.10",
+]
 
 [tool.maturin]
 manifest-path = "Cargo.toml"
@@ -61,12 +82,22 @@ include = ["bxatlas/py.typed", "bxatlas/*.pyi"]
 [tool.ruff]
 line-length = 88
 target-version = "py311"
+# The executed notebooks are generated from the jupytext sources next to them.
+extend-exclude = ["docs/vignettes/*.ipynb"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF"]
 
+[tool.ruff.lint.per-file-ignores]
+# A bare expression at the end of a notebook cell is its displayed output.
+"docs/vignettes/*.py" = ["B018"]
+
 [tool.ruff.lint.isort]
 known-first-party = ["bxatlas"]
+
+# These import the `vignettes` group, which a plain `uv sync` leaves out.
+[tool.ty.src]
+exclude = ["dev", "docs"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

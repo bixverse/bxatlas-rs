@@ -1,3 +1,9 @@
+[![CI](https://github.com/bixverse/bxatlas-rs/actions/workflows/test.yml/badge.svg)](https://github.com/bixverse/bxatlas-rs/actions/workflows/test.yml)
+[![Crates.io](https://img.shields.io/crates/v/bxatlas-rs.svg)](https://crates.io/crates/bxatlas-rs)
+[![PyPI](https://img.shields.io/pypi/v/bxatlas.svg)](https://pypi.org/project/bxatlas/)
+[![docs.rs](https://img.shields.io/docsrs/bxatlas-rs)](https://docs.rs/bxatlas-rs)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
 # bxatlas-rs
 
 ---
@@ -11,13 +17,13 @@
   </a>
 </p>
 
+> **Pre-release.** The API and the on-disk layout can still change between
+> versions. Expect to re-ingest, and keep your source files.
+
 Atlas-scale, cloud-first storage for single cell counts. Think TileDB-SOMA,
 built on the bixverse v5 chunk codec: tens of millions of cells across many
 datasets on S3, selected remotely, analysed in place when one pass is enough
 and materialised locally when it isn't.
-
-Status: proof of concept. The on-disk layout is still under discussion
-(`dev/design-proposal.md`), so expect re-ingests.
 
 ## What you get
 
@@ -36,13 +42,20 @@ Status: proof of concept. The on-disk layout is still under discussion
 - **Materialise** a selection into a plain local bixverse store and carry on
   in bixverse (R or Python) for anything iterative: PCA, kNN, clustering,
   integration.
-- **Catalogue** experiments in DuckLake and select cells by SQL over
-  harmonised columns (`bxatlas.catalogue`, optional).
+- **Catalogue** experiments in DuckLake: select cells by SQL over harmonised
+  columns, pin snapshots, share it through Postgres (`bxatlas.catalogue`,
+  optional).
 
 ## Install
 
-The Python package builds from source for now. You need Rust, uv and cmake
-3.26 or newer (libhdf5 is built from source and linked statically).
+```bash
+uv pip install bxatlas                # Python
+uv pip install "bxatlas[catalogue]"   # plus the DuckLake catalogue
+cargo add bxatlas-rs                  # Rust, the library is called `bxatlas`
+```
+
+From source you need Rust, uv and cmake 3.26 or newer (libhdf5 is built from
+source and linked statically).
 
 ```bash
 cd python
@@ -88,8 +101,37 @@ hvg = methods.hvg(atlas)                # long form, per experiment
 bxatlas.materialise(atlas, t_cells, "t_cells/")
 ```
 
-The vignette `python/docs/vignettes/pbmc_two_batches.py` runs the full loop
-on the two PBMC batches from bixverse-data.
+The
+[PBMC vignette](https://bixverse.github.io/bxatlas-rs/vignettes/pbmc_two_batches/)
+runs the full loop on the two PBMC batches from bixverse-data. All Python docs
+are at <https://bixverse.github.io/bxatlas-rs/>.
+
+## Set up a catalogue
+
+More than a handful of experiments? Register them once and select by SQL:
+
+```python
+from bxatlas.catalogue import Catalogue
+
+# a local file for the metadata, a directory for DuckLake's parquet files
+cat = Catalogue("atlas.ducklake", "catalogue_data")
+cat.register("/data/atlas/pbmc3k", obs_columns={"donor_id": "Individual"})
+
+atlas, cells = cat.select(
+    "SELECT experiment_id, local_row FROM bxcat.cells WHERE donor_id = ?",
+    ["HealthyDonor2"],
+)
+cat.snapshots()                                # one per register and remove
+Catalogue("atlas.ducklake", snapshot=2)        # an older state, read-only
+```
+
+The catalogue is an index: it copies gene ids and harmonised cell columns and
+never touches your experiments. A `.ducklake` file takes one writing process
+or many read-only ones (`read_only=True`). For a team, put the metadata in
+Postgres and the rest on S3.
+The
+[catalogue vignette](https://bixverse.github.io/bxatlas-rs/vignettes/atlas_with_catalogue/)
+walks through all of it.
 
 ## Choices at ingest
 

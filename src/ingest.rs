@@ -2,14 +2,15 @@
 //! out (`manifest.json`, `ms/rna/cells/<shard>.bx` and the gene-major
 //! `ms/rna/genes.bx`).
 //!
-//! PoC: one measurement (`rna`). Cells can be put in any order at ingest, see
+//! One measurement (`rna`) for now. Cells can be put in any order at ingest, see
 //! [`ingest_store`]. Shards are re-encoded from decoded cells rather than
 //! copied as compressed chunks. The caller writes
 //! `obs.parquet` and `ms/rna/var.parquet` before ingest; the manifest, written
-//! last, records whichever exist.
+//! last, records both.
 
 use bixverse_sc_data::prelude::*;
 use bixverse_sc_data::store::gene_file::{GENE_FILE_BYTES_PER_NNZ, write_gene_file};
+use bixverse_sc_data::store::v4::ChunkCodec;
 use bixverse_sc_data::store::v5::v5_tail_start;
 use bixverse_sc_data::store::writer::{CellGeneSparseWriter, write_cell_chunks_parallel};
 use rayon::prelude::*;
@@ -29,8 +30,12 @@ use crate::manifest::{
 // Consts //
 ////////////
 
-/// The only measurement the PoC writes.
+/// The only measurement written so far.
 pub const RNA: &str = "rna";
+
+/// Body codec of the gene store. zstd is smaller and slower to decode than
+/// lz4, which pays off when the store is read over a slow link.
+const GENE_CODEC: ChunkCodec = ChunkCodec::Zstd;
 
 /// Read buffer for hashing a finished shard.
 const HASH_BUF_BYTES: usize = 1 << 20;
@@ -172,7 +177,7 @@ fn inverse_permutation(order: &[usize], n: usize, what: &str) -> Result<Vec<u32>
     Ok(inv)
 }
 
-/// The manifest entry of a metadata table, if the caller wrote one.
+/// The manifest entry of a metadata table the caller wrote.
 ///
 /// ### Params
 ///
@@ -181,17 +186,21 @@ fn inverse_permutation(order: &[usize], n: usize, what: &str) -> Result<Vec<u32>
 ///
 /// ### Returns
 ///
-/// The entry, or `None` when the file does not exist.
-fn table(out_dir: &Path, rel: &str) -> Result<Option<Table>, BxAtlasError> {
+/// The entry, or [`BxAtlasError::InvalidArgument`] when the file does not
+/// exist.
+fn table(out_dir: &Path, rel: &str) -> Result<Table, BxAtlasError> {
     let path = out_dir.join(rel);
     if !path.exists() {
-        return Ok(None);
+        return Err(BxAtlasError::InvalidArgument(format!(
+            "{} is missing, write it before ingest",
+            path.display()
+        )));
     }
-    Ok(Some(Table {
+    Ok(Table {
         path: rel.to_string(),
         size: fs::metadata(&path)?.len(),
         xxh3: format!("{:016x}", file_xxh3(&path)?),
-    }))
+    })
 }
 
 /// xxh3-64 of a whole file, streamed.
@@ -231,7 +240,8 @@ fn file_xxh3(path: &Path) -> Result<u64, BxAtlasError> {
 /// ### Params
 ///
 /// * `src` - A cell-based v5 store
-/// * `out_dir` - Experiment directory, created if missing
+/// * `out_dir` - Experiment directory, with `obs.parquet` and
+///   `ms/rna/var.parquet` already in it
 /// * `cells_per_shard` - Cells per shard; the last shard may hold fewer
 /// * `cell_order` - Source cell of every experiment cell, distinct; source
 ///   cells left out are dropped. `None` keeps every cell in source order
@@ -263,6 +273,8 @@ pub fn ingest_store(
             "{src} is not a cell-based store"
         )));
     }
+    let obs = table(out_dir, OBS_FILE)?;
+    let var = table(out_dir, &format!("ms/{RNA}/{VAR_FILE}"))?;
     let target_size = reader.target_size().unwrap_or(0.0);
     fs::create_dir_all(out_dir.join("ms").join(RNA).join("cells"))?;
 
@@ -313,6 +325,7 @@ pub fn ingest_store(
         src,
         &genes_path.to_string_lossy(),
         Some(DEFAULT_GENE_FILE_MEM_BYTES / GENE_FILE_BYTES_PER_NNZ),
+        GENE_CODEC,
         false,
     )?;
     let genes = GeneStore {
@@ -332,11 +345,11 @@ pub fn ingest_store(
                 cells_per_shard,
                 target_size,
                 shards,
-                genes: Some(genes),
-                var: table(out_dir, &format!("ms/{RNA}/{VAR_FILE}"))?,
+                genes,
+                var,
             },
         )]),
-        obs: table(out_dir, OBS_FILE)?,
+        obs,
     };
     fs::write(out_dir.join(MANIFEST_FILE), manifest.to_json()?)?;
     Ok(manifest)
@@ -424,12 +437,36 @@ pub(crate) mod tests {
         w.finalise().unwrap();
     }
 
+    /// Write placeholder obs and var tables, which ingest needs to exist.
+    ///
+    /// ### Params
+    ///
+    /// * `out` - Experiment directory, created if missing
+    pub(crate) fn write_tables(out: &Path) {
+        fs::create_dir_all(out.join("ms").join(RNA)).unwrap();
+        fs::write(out.join(OBS_FILE), b"obs").unwrap();
+        fs::write(out.join(format!("ms/{RNA}/{VAR_FILE}")), b"var").unwrap();
+    }
+
+    #[test]
+    fn test_ingest_store_needs_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.bx");
+        write_source(&src, 3, 4);
+        let out = dir.path().join("exp");
+        let err = ingest_store(&src.to_string_lossy(), &out, 2, None, None);
+        assert!(matches!(err, Err(BxAtlasError::InvalidArgument(m)) if m.contains(OBS_FILE)));
+        write_tables(&out);
+        assert!(ingest_store(&src.to_string_lossy(), &out, 2, None, None).is_ok());
+    }
+
     #[test]
     fn test_ingest_store_shard_layout() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src.bx");
         write_source(&src, 25, 9);
         let out = dir.path().join("exp");
+        write_tables(&out);
         let m = ingest_store(&src.to_string_lossy(), &out, 10, None, None).unwrap();
 
         let ms = m.measurement(RNA).unwrap();
@@ -444,7 +481,7 @@ pub(crate) mod tests {
         }
 
         // the gene store is the transpose of the source
-        let g = ms.genes.as_ref().unwrap();
+        let g = &ms.genes;
         let gp = out.join(&g.path);
         assert_eq!(fs::metadata(&gp).unwrap().len(), g.size);
         assert_eq!(format!("{:016x}", file_xxh3(&gp).unwrap()), g.xxh3);
@@ -491,9 +528,7 @@ pub(crate) mod tests {
         let src = dir.path().join("src.bx");
         write_source(&src, 25, 9);
         let out = dir.path().join("exp");
-        fs::create_dir_all(out.join("ms").join(RNA)).unwrap();
-        fs::write(out.join(OBS_FILE), b"obs").unwrap();
-        fs::write(out.join(format!("ms/{RNA}/{VAR_FILE}")), b"var").unwrap();
+        write_tables(&out);
         let order = [4, 0, 8, 2, 7, 1, 3, 6, 5];
         // a subset: 7 is a unit mod 25, so these 20 cells are distinct
         let cell_order: Vec<usize> = (0..20).map(|c| (c * 7) % 25).collect();
@@ -508,11 +543,11 @@ pub(crate) mod tests {
         assert!(!out.join(".permuted.bx").exists());
         assert_eq!(m.n_cells, 20);
 
-        let obs = m.obs.as_ref().unwrap();
+        let obs = &m.obs;
         assert_eq!((obs.path.as_str(), obs.size), (OBS_FILE, 3));
         let obs_hash = file_xxh3(&out.join(OBS_FILE)).unwrap();
         assert_eq!(obs.xxh3, format!("{obs_hash:016x}"));
-        assert_eq!(m.measurement(RNA).unwrap().var.as_ref().unwrap().size, 3);
+        assert_eq!(m.measurement(RNA).unwrap().var.size, 3);
 
         // experiment cell c is source cell cell_order[c] and experiment gene j
         // is source gene order[j], in the shards and in the gene store
@@ -557,6 +592,7 @@ pub(crate) mod tests {
         }
         assert_eq!(csc.data.len(), got.data.len());
 
+        write_tables(&dir.path().join("bad"));
         let bad = ingest_store(
             &src.to_string_lossy(),
             &dir.path().join("bad"),

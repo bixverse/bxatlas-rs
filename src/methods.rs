@@ -82,7 +82,8 @@ pub fn mann_whitney(
     }
     let both: Vec<usize> = grp_1.iter().chain(grp_2).copied().collect();
     let measured = measured_by_all(atlas, &both)?;
-    let res = calculate_dge_grps_mann_whitney(atlas, grp_1, grp_2, min_proportion, alternative, 0)?;
+    let res =
+        calculate_dge_grps_mann_whitney(atlas, grp_1, grp_2, min_proportion, alternative, true, 0)?;
 
     // positions within the upstream (kept) vectors that survive the mask
     let kept: Vec<usize> = (0..res.genes_to_keep.len())
@@ -100,6 +101,8 @@ pub fn mann_whitney(
     Ok(DgeMannWhitneyRes {
         lfc: pick_f32(&res.lfc),
         auroc: pick_f32(&res.auroc),
+        mean1: pick_f64(&res.mean1),
+        mean2: pick_f64(&res.mean2),
         prop1: pick_f32(&res.prop1),
         prop2: pick_f32(&res.prop2),
         z_scores: pick_f64(&res.z_scores),
@@ -162,6 +165,7 @@ pub fn aucell(
             auc_type,
             max_rank,
             standardise: false,
+            ..Default::default()
         };
         let scores = calculate_aucell_streaming(
             atlas.experiment(e)?,

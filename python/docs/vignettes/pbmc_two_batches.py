@@ -18,6 +18,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
 
@@ -80,7 +81,7 @@ pbmc4k = bxatlas.ingest_h5ad(
     cell_order="auto",
     n_clusters=16,
 )
-print(pbmc3k["n_cells"], pbmc4k["n_cells"])
+pbmc3k["n_cells"], pbmc4k["n_cells"]
 
 # %% [markdown]
 # ## Open the atlas
@@ -89,13 +90,16 @@ print(pbmc3k["n_cells"], pbmc4k["n_cells"])
 # (credentials from the usual `AWS_*` variables). Opening reads each manifest
 # and var table and builds the union of the genes. Cells get a dense index
 # valid for this atlas: experiment `e` owns `first_cell[e]` to
-# `first_cell[e] + n_cells[e] - 1`. With a DuckLake catalogue,
-# `bxatlas.catalogue.Catalogue(...).atlas()` hands you the same object.
+# `first_cell[e] + n_cells[e] - 1`. With more than a handful of experiments you
+# want a catalogue, which hands you the same object:
+# <https://bixverse.github.io/bxatlas-rs/vignettes/atlas_with_catalogue/>.
 
 # %%
 atlas = bxatlas.Atlas([work / "pbmc3k", work / "pbmc4k"])
-print(atlas.experiments)
-print(atlas.n_cells, atlas.n_genes)
+atlas.experiments.drop("url")
+
+# %%
+atlas.n_cells, atlas.n_genes
 
 # %% [markdown]
 # The two panels differ. `presence` says which experiment measured which
@@ -117,9 +121,13 @@ print(
 # atlas. `var` is one experiment's gene table, `genes` the union.
 
 # %%
-print(atlas.obs(columns=["Individual", "Chemistry"]).head())
-print(atlas.obs("pbmc4k", cells=[2700, 2701]).select("cell", "Barcode"))
-print(atlas.var("pbmc3k").head(3))
+atlas.obs(columns=["Individual", "Chemistry"]).head()
+
+# %%
+atlas.obs("pbmc4k", cells=[2700, 2701]).select("cell", "Barcode")
+
+# %%
+atlas.var("pbmc3k").head(3)
 
 # %% [markdown]
 # Gene sets come as symbols more often than not. The union table carries the
@@ -163,7 +171,7 @@ labels = scores.select(
     .alias("label"),
 )
 obs = atlas.obs(columns=["Individual"]).join(labels, on="cell")
-print(obs.group_by("experiment", "label").len().sort("experiment", "label"))
+obs.group_by("experiment", "label").len().sort("experiment", "label")
 
 # %% [markdown]
 # ### Differential expression
@@ -183,7 +191,25 @@ top = (
     .sort("auroc", descending=True)
     .head(10)
 )
-print(top.select("Symbol", "lfc", "auroc", "prop1", "prop2", "fdr"))
+top.select("Symbol", "lfc", "auroc", "prop1", "prop2", "fdr")
+
+# %% [markdown]
+# A high AUROC doesn't make a gene a marker. CD74 and CD37 are up in B cells,
+# but most other cells express them too. CD79A and MS4A1 are the clean ones:
+
+# %%
+BLUE, ORANGE, GREY = "#257de0", "#f47230", "#c4c4c4"
+plt.rcParams.update({"axes.spines.top": False, "axes.spines.right": False})
+
+fig, ax = plt.subplots(figsize=(6.5, 4), layout="constrained")
+genes = top["Symbol"].to_list()
+ax.hlines(genes, top["prop2"], top["prop1"], color=GREY, lw=2, zorder=1)
+ax.scatter(top["prop1"], genes, s=60, color=BLUE, label="B cells")
+ax.scatter(top["prop2"], genes, s=60, color=ORANGE, label="other cells")
+ax.invert_yaxis()
+ax.set(xlim=(0, 1.03), xlabel="fraction of cells expressing the gene")
+fig.legend(loc="outside upper center", ncols=2, frameon=False)
+plt.show()
 
 # %% [markdown]
 # ### Pseudobulk
@@ -194,8 +220,10 @@ print(top.select("Symbol", "lfc", "auroc", "prop1", "prop2", "fdr"))
 
 # %%
 samples, bulk = methods.pseudobulk(atlas, obs["cell"], obs["label"])
-print(samples)
-print(bulk.shape, bulk.dtype)
+samples
+
+# %%
+bulk.shape, bulk.dtype
 
 # %% [markdown]
 # ### Highly variable genes per experiment
@@ -208,7 +236,35 @@ print(bulk.shape, bulk.dtype)
 hvg = methods.hvg(atlas)
 per_exp = hvg.filter(pl.col("rank") <= 2000)
 union_hvg = per_exp["gene_idx"].unique().sort()
-print(per_exp.group_by("experiment").len(), len(union_hvg))
+print(f"{len(union_hvg)} genes in the union of both top 2000")
+
+# %% [markdown]
+# The line is the fitted mean-variance trend. Genes far above it vary more than
+# their expression level explains. The few grey ones above it in pbmc3k owe it to
+# a single cell, and the VST clips outliers like that.
+
+# %%
+fig, axes = plt.subplots(
+    1, 2, figsize=(9, 4), sharex=True, sharey=True, layout="constrained"
+)
+for ax, name in zip(axes, atlas.experiments["name"], strict=True):
+    stats = hvg.filter(pl.col("experiment") == name, pl.col("var") > 0).sort("mean")
+    is_hvg = pl.col("rank") <= 2000
+    for part, colour, label in [
+        (stats.filter(~is_hvg), GREY, "other genes"),
+        (stats.filter(is_hvg), BLUE, "top 2000"),
+    ]:
+        ax.scatter(part["mean"], part["var"], s=5, color=colour, label=label)
+    ax.plot(stats["mean"], 10 ** stats["var_exp"], color="#191919", lw=2, label="trend")
+    ax.set(xscale="log", yscale="log", title=name, xlabel="mean count")
+axes[0].set_ylabel("variance")
+fig.legend(
+    *axes[0].get_legend_handles_labels(),
+    loc="outside upper center",
+    ncols=3,
+    frameon=False,
+)
+plt.show()
 
 # %% [markdown]
 # ## Materialise for repeat analysis
@@ -222,5 +278,7 @@ print(per_exp.group_by("experiment").len(), len(union_hvg))
 # %%
 out = work / "b_cells"
 bxatlas.materialise(atlas, b_cells, out)
-print(sorted(p.name for p in out.iterdir()))
-print(pl.read_parquet(out / "obs.parquet").select("experiment", "local_row").head(3))
+sorted(p.name for p in out.iterdir())
+
+# %%
+pl.read_parquet(out / "obs.parquet").select("local_row", "Barcode").head(3)

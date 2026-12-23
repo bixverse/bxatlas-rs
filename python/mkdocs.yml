@@ -1,0 +1,104 @@
+site_name: bxatlas
+site_description: Atlas-scale, cloud-first storage for single cell counts, in Rust.
+site_url: https://bixverse.github.io/bxatlas-rs/
+repo_url: https://github.com/bixverse/bxatlas-rs
+repo_name: bixverse/bxatlas-rs
+edit_uri: edit/main/python/docs/
+copyright: MIT licensed
+
+theme:
+  name: material
+  font: false
+  logo: https://cdn.jsdelivr.net/gh/bixverse/.github@v1/profile/assets/bixverse-icon-light.png
+  favicon: https://cdn.jsdelivr.net/gh/bixverse/.github@v1/profile/assets/bixverse-icon-light.png
+  features:
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.top
+    - navigation.tracking
+    - content.code.copy
+    - content.action.edit
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Light mode
+
+extra_css:
+  - https://cdn.jsdelivr.net/gh/bixverse/.github@v1/assets/mkdocs/bixverse.css
+
+nav:
+  - Home: index.md
+  - Guide: guide.md
+  - Vignettes:
+      - Two PBMC batches as an atlas: vignettes/pbmc_two_batches.ipynb
+      - An atlas with a DuckLake catalogue: vignettes/atlas_with_catalogue.ipynb
+  - API reference:
+      - Ingest: api/ingest.md
+      - Atlas: api/atlas.md
+      - Methods: api/methods.md
+      - Catalogue: api/catalogue.md
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+
+plugins:
+  - search
+  # The `.ipynb` carry their outputs (`dev/vignettes.py execute`); the `.py`
+  # sources stay out of the site.
+  - mkdocs-jupyter:
+      execute: false
+      include: ["vignettes/*.ipynb"]
+  - mkdocstrings:
+      handlers:
+        python:
+          # `bxatlas` sits next to mkdocs.yml, not under `docs/`.
+          paths: ["."]
+          options:
+            docstring_style: google
+            # The `Args:` sections carry one row per parameter, which is the
+            # whole point of writing them out; a table is how that reads.
+            docstring_section_style: table
+            # Constructor signature and class docstring render as one block,
+            # so a reader sees the defaults next to what they mean.
+            merge_init_into_class: true
+            separate_signature: true
+            show_signature_annotations: true
+            signature_crossrefs: true
+            members_order: source
+            show_root_heading: true
+            show_root_full_path: false
+            show_source: false
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            heading_level: 2
+            filters: ["!^_"]
+
+# `mkdocs serve` picks up a docstring edit without a restart.
+watch:
+  - bxatlas
+
+# The jupytext sources; the executed `.ipynb` next to them are what renders.
+exclude_docs: |
+  vignettes/*.py

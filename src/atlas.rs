@@ -9,6 +9,7 @@
 use bixverse_sc_data::prelude::*;
 use bixverse_sc_data::store::gene_file::{GENE_FILE_BYTES_PER_NNZ, write_gene_file};
 use bixverse_sc_data::store::reader::StoreDims;
+use bixverse_sc_data::store::v4::ChunkCodec;
 use bixverse_sc_data::store::writer::{CellGeneSparseWriter, write_cell_chunks_parallel};
 use indexmap::IndexSet;
 use num_traits::FromPrimitive;
@@ -550,6 +551,7 @@ pub fn materialise(
         &cell_path.to_string_lossy(),
         &out_dir.join(GENES_FILE).to_string_lossy(),
         Some(max_nnz),
+        ChunkCodec::Lz4,
         false,
     )?;
     Ok(genes)
@@ -684,7 +686,7 @@ impl SingleCellReading for Atlas {
 mod tests {
     use super::*;
     use crate::ingest::ingest_store;
-    use crate::ingest::tests::write_source;
+    use crate::ingest::tests::{write_source, write_tables};
     use std::path::PathBuf;
 
     /// Two experiments over a 20-gene universe: 23 cells on genes 0..13 and
@@ -703,6 +705,7 @@ mod tests {
             let src = dir.path().join(format!("src{i}.bx"));
             write_source(&src, n_cells, gene_map.len());
             let out: PathBuf = dir.path().join(format!("exp{i}"));
+            write_tables(&out);
             ingest_store(&src.to_string_lossy(), &out, 5, None, None).unwrap();
             srcs.push(src.to_string_lossy().into_owned());
             refs.push(ExperimentRef {

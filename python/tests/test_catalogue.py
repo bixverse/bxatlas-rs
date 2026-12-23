@@ -1,5 +1,7 @@
 from pathlib import Path
+from typing import Any
 
+import duckdb
 import numpy as np
 import polars as pl
 import pytest
@@ -104,10 +106,11 @@ def test_remove_keeps_experiment_objects(setup: tuple) -> None:
     # removing the newest experiment does not free its id
     cat.remove(2)
     assert cat.experiments()["experiment_id"].to_list() == [1]
-    assert "removed" not in cat.experiments().columns
     assert cat.register(exps[0]) == 3
     with pytest.raises(ValueError, match="not registered"):
         cat.atlas([2])
+    with pytest.raises(ValueError, match="not registered"):
+        cat.remove(2)
 
 
 def test_reingested_experiment_is_refused(setup: tuple, tmp_path: Path) -> None:
@@ -132,3 +135,91 @@ def test_catalogue_path_with_quote(tmp_path: Path, setup: tuple) -> None:
     cat = Catalogue(root / "cat.ducklake", root / "cat_data")
     assert cat.register(exps[1]) == 0
     assert cat.atlas().n_cells == 17
+
+
+class _RivalCommitsFirst:
+    """A connection on which a rival writer commits before our first COMMIT."""
+
+    def __init__(self, con: duckdb.DuckDBPyConnection, rival_sql: str) -> None:
+        self._con = con
+        self._rival_sql: str | None = rival_sql
+
+    def execute(self, sql: str, *args: Any) -> Any:
+        if sql == "COMMIT" and self._rival_sql:
+            self._con.cursor().execute(f"BEGIN; {self._rival_sql}; COMMIT")
+            self._rival_sql = None
+        return self._con.execute(sql, *args)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._con, name)
+
+
+TAKE_ID = "UPDATE bxcat.state SET next_experiment_id = next_experiment_id + 1"
+
+
+def test_concurrent_registration_gets_its_own_id(setup: tuple) -> None:
+    cat, _, exps, _ = setup
+    cat.remove(1)
+    con = cat.con
+    cat.con = _RivalCommitsFirst(
+        con, f"{TAKE_ID}; INSERT INTO bxcat.experiments VALUES (2, 'rival', 1, 1, '')"
+    )
+    assert cat.register(exps[1]) == 3
+    assert cat.experiments()["experiment_id"].to_list() == [0, 2, 3]
+    n = con.sql("SELECT count(*) FROM bxcat.cells WHERE experiment_id = 3").fetchall()
+    assert n == [(17,)]
+
+
+def test_concurrent_registration_of_the_same_url_is_refused(setup: tuple) -> None:
+    cat, _, exps, _ = setup
+    cat.remove(1)
+    cat.con = _RivalCommitsFirst(
+        cat.con,
+        f"{TAKE_ID}; INSERT INTO bxcat.experiments VALUES (2, '{exps[1]}', 17, 5, '')",
+    )
+    with pytest.raises(ValueError, match="registered already"):
+        cat.register(exps[1])
+
+
+def test_reopen_read_only_and_pinned(setup: tuple) -> None:
+    cat, _, exps, meta = setup
+    cat.remove(0)
+    log = cat.snapshots()
+    assert log["message"].to_list()[1:] == [
+        "create catalogue",
+        f"register {exps[0]}",
+        f"register {exps[1]}",
+        f"remove {exps[0]}",
+    ]
+    cat.con.close()
+
+    ro = Catalogue(meta, read_only=True)
+    assert ro.experiments()["experiment_id"].to_list() == [1]
+    with pytest.raises(duckdb.InvalidInputException, match="read-only"):
+        ro.register(exps[0])
+    ro.con.close()
+
+    before = Catalogue(meta, snapshot=int(log["snapshot_id"][-2]))
+    assert before.experiments()["experiment_id"].to_list() == [0, 1]
+    assert before.atlas().n_cells == 40
+    with pytest.raises(duckdb.InvalidInputException, match="read-only"):
+        before.remove(0)
+    before.con.close()
+
+    # the data path is remembered
+    cat = Catalogue(meta)
+    assert cat.register(exps[0]) == 2
+
+
+def test_refuses_other_schema_versions(tmp_path: Path, setup: tuple) -> None:
+    cat, _, _, meta = setup
+    cat.con.execute("UPDATE bxcat.state SET schema_version = 2")
+    cat.con.close()
+    with pytest.raises(ValueError, match="schema version 2, this build reads 1"):
+        Catalogue(meta)
+
+    con = duckdb.connect()
+    con.execute(f"INSTALL ducklake; LOAD ducklake; ATTACH 'ducklake:{tmp_path}/x' AS x")
+    with pytest.raises(ValueError, match="no bxatlas tables"):
+        con.close()
+        Catalogue(tmp_path / "x", read_only=True)

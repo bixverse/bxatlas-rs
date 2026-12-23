@@ -166,16 +166,14 @@ impl Experiment {
     ///
     /// ### Returns
     ///
-    /// The parquet bytes, `ValueError` when the manifest lists no such table,
-    /// `RuntimeError` when the object does not match its entry.
+    /// The parquet bytes, `ValueError` for any other name, `RuntimeError` when the object does not match its entry.
     fn read_table<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyBytes>> {
         let m = self.inner.manifest();
         let table = match name {
-            "obs" => m.obs.as_ref(),
-            "var" => m.measurement(RNA).map_err(to_py)?.var.as_ref(),
+            "obs" => &m.obs,
+            "var" => &m.measurement(RNA).map_err(to_py)?.var,
             _ => return Err(PyValueError::new_err(format!("unknown table '{name}'"))),
-        }
-        .ok_or_else(|| PyValueError::new_err(format!("no {name} table, re-ingest it")))?;
+        };
         let bytes = py.detach(|| self.inner.read_table(table)).map_err(to_py)?;
         Ok(PyBytes::new(py, &bytes))
     }

@@ -8,3 +8,5 @@ benchmarks/data/
 benchmarks/results/
 .claude/settings.local.json
 .claude/worktrees/
+python/site/
+python/.cache/

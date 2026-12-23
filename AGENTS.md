@@ -20,13 +20,14 @@ and a DuckLake catalogue):
   converts an h5ad to a local v5 store, behind the `h5` feature;
   `ingest_store` permutes cells and genes if asked and writes the sharded
   experiment), `order.rs` (data-driven cell order: HVG, PCA, k-means,
-  behind the `order` feature), `remote.rs` (cell and gene reads over
-  `object_store`, S3 behind the `cloud` feature, implements
+  behind the `order` feature), `methods.rs` (one-pass analyses on an
+  atlas: Mann-Whitney, AUCell, HVG, behind the `methods` feature),
+  `remote.rs` (cell and gene reads over `object_store`, S3 behind the `cloud` feature, implements
   `SingleCellReading`, counts requests and bytes), `atlas.rs` (many
   experiments as one over the union gene space, `materialise` into a local
   bixverse store). Errors in `src/errors.rs`, one enum.
-- `python/`: the PyO3 wrapper (`bxatlas._bxatlas`, built with `cloud`, `h5`
-  and `order`) and the thin `bxatlas` Python package over it (`Experiment`,
+- `python/`: the PyO3 wrapper (`bxatlas._bxatlas`, built with `cloud`, `h5`,
+  `methods` and `order`) and the thin `bxatlas` Python package over it (`Experiment`,
   `Atlas`, `ingest_h5ad`, `materialise`, `bxatlas.catalogue` behind the
   `catalogue` extra, and `bxatlas.bixverse.ingest_bixverse` behind the
   `bixverse` extra, which ingests the `to_keep` cells of a local bixverse

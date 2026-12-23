@@ -16,6 +16,10 @@ use std::collections::BTreeMap;
 
 use crate::errors::BxAtlasError;
 
+////////////
+// Consts //
+////////////
+
 /// Manifest schema version this build writes. It reads every version from 1
 /// up to this one.
 pub const MANIFEST_VERSION: u32 = 3;
@@ -30,19 +34,9 @@ pub const OBS_FILE: &str = "obs.parquet";
 /// `j`.
 pub const VAR_FILE: &str = "var.parquet";
 
-/// Top level of `manifest.json`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Manifest {
-    /// Schema version, see [`MANIFEST_VERSION`].
-    pub format_version: u32,
-    /// Cells in the experiment.
-    pub n_cells: usize,
-    /// One entry per modality, keyed by name (`rna`, `adt`, ...).
-    pub measurements: BTreeMap<String, Measurement>,
-    /// Cell metadata, absent before version 3.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub obs: Option<Table>,
-}
+/////////////
+// Structs //
+/////////////
 
 /// One modality of an experiment.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,6 +96,24 @@ pub struct GeneStore {
     pub xxh3: String,
     /// Byte offset of the v5 tail, as for [`Shard::tail_start`].
     pub tail_start: u64,
+}
+
+//////////////
+// Manifest //
+//////////////
+
+/// Top level of `manifest.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Manifest {
+    /// Schema version, see [`MANIFEST_VERSION`].
+    pub format_version: u32,
+    /// Cells in the experiment.
+    pub n_cells: usize,
+    /// One entry per modality, keyed by name (`rna`, `adt`, ...).
+    pub measurements: BTreeMap<String, Measurement>,
+    /// Cell metadata, absent before version 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obs: Option<Table>,
 }
 
 impl Manifest {

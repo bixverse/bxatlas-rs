@@ -1,10 +1,10 @@
 # Design proposal: bxatlas
 
 Status: draft for discussion, written 2026-12-02. Shape A (section 3) is
-built as a PoC; its first numbers, synthetic data on local MinIO, are in
-`dev/bench-2026-12-02-synth-100k-minio.md`. Atlas reads, materialise
-and a first DuckLake catalogue (section 4) are built.
-Everything else is unmeasured.
+built as a PoC; real-S3 numbers on dejong2026 are in
+`dev/bench-2026-12-03-dejong-s3-ec2.md`, superseded runs in `dev/archive/`.
+Atlas reads, materialise and a first DuckLake catalogue (section 4) are
+built. Everything else is unmeasured.
 Statements about Zarr, TileDB-SOMA and anndata come from memory and need
 checking against their code before we lean on them.
 
@@ -280,10 +280,19 @@ peak memory. Every table states machine, region, dataset and versions.
    scores at 300k (`dev/bench-2026-12-03-cell-order-300k.md`): auto reads
    4286 MB summed over cell types against 6834 source order and 1011 for a
    cell type sort, and keeps samples nearly local. Open: rare cell types
-   gain nothing under auto at any k.
+   gain nothing under auto at any k. Candidates, both unmeasured: bixverse
+   `fast_clusters` (k-means, then Leiden), or sort by sample and run auto
+   within each sample; `benchmarks/layout.py` scores either without a
+   re-ingest.
 8. Small experiments make tiny shards and request-bound reads. Unmeasured.
 9. Answered 2026-12-03 (duckdb 2.0.1): `ducklake_add_data_files` registers
    existing parquet in place, but `ducklake_rewrite_data_files` plus
    `cleanup_old_files` then deletes the registered file. The catalogue
    therefore copies, never registers experiment objects.
 10. Re-encode cost at materialise: time it on 300k cells.
+11. The S3 run (commit `3c0e03a`) predates the tuned cell fetch, so rerun
+    before acting on it. There, full scan ran at about 80 MiB/s (time fetch
+    against decode of one 50k-cell batch before naming a cause) and
+    `rand_1` fetched 73 times the bytes it needed at the 1 MiB cell gap.
+12. Zarr and TileDB request and byte counts on S3, and peak RSS without the
+    inherited floor, are not measured.

@@ -1,18 +1,64 @@
 //! Python bindings behind `bxatlas`.
 
+use bixverse_sc::mc_generation::cell_aggregation_utils::{
+    get_pseudo_bulked_counts_sparse, parse_pseudo_bulk,
+};
+use bixverse_sc::sc_analysis::dge_pathway_scores::parse_auc_type;
 use bixverse_sc_data::errors::ScDataErrors;
 use bixverse_sc_data::h5::h5ad::parse_raw_slot;
 use bixverse_sc_data::h5::h5ad_frame::{ColumnData, read_h5ad_frame as read_frame};
 use bixverse_sc_data::prelude::{DataLayerReturn, ParallelSparseReader, SingleCellReading};
 use bxatlas::errors::BxAtlasError;
 use bxatlas::ingest::RNA;
-use bxatlas::{atlas, remote};
+use bxatlas::{atlas, methods, remote};
 use indexmap::IndexSet;
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyDict};
 use std::path::PathBuf;
+
+///////////
+// Types //
+///////////
+
+/// Compressed sparse parts handed to Python: data, indices, indptr and
+/// shape.
+type SparseParts<'py> = (
+    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<u64>>,
+    (usize, usize),
+);
+
+/// Pseudobulk CSR parts handed to Python: data, indices, indptr and shape.
+type BulkParts<'py> = (
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<u64>>,
+    (usize, usize),
+);
+
+/// VST statistics of one experiment: position, mean, variance, expected
+/// variance and standardised variance.
+type HvgParts<'py> = (
+    usize,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+);
+
+/// Columns of an h5ad dataframe (`obs` or `var`), decoded by bixverse.
+type FrameParts<'py> = (
+    Option<Bound<'py, PyAny>>,
+    Vec<(String, Bound<'py, PyAny>)>,
+    Vec<String>,
+);
+
+/////////////
+// Helpers //
+/////////////
 
 /// Raise a bxatlas error in Python.
 ///
@@ -39,15 +85,6 @@ fn to_py(e: BxAtlasError) -> PyErr {
     }
 }
 
-/// Compressed sparse parts handed to Python: data, indices, indptr and
-/// shape.
-type SparseParts<'py> = (
-    Bound<'py, PyArray1<u32>>,
-    Bound<'py, PyArray1<u32>>,
-    Bound<'py, PyArray1<u64>>,
-    (usize, usize),
-);
-
 /// Indices from Python as `usize`.
 ///
 /// ### Params
@@ -65,6 +102,10 @@ fn to_usize(idx: &PyReadonlyArray1<'_, i64>, what: &str) -> PyResult<Vec<usize>>
         .collect::<Result<_, _>>()
         .map_err(|_| PyValueError::new_err(format!("{what} indices must be non-negative")))
 }
+
+////////////////
+// Experiment //
+////////////////
 
 /// An experiment opened for reading.
 #[pyclass(frozen, module = "bxatlas._bxatlas")]
@@ -175,6 +216,10 @@ impl Experiment {
         ))
     }
 }
+
+///////////
+// Atlas //
+///////////
 
 /// Several experiments read as one, over the union gene space.
 #[pyclass(frozen, module = "bxatlas._bxatlas")]
@@ -317,7 +362,202 @@ impl Atlas {
             .map_err(to_py)?;
         Ok(genes.into_pyarray(py))
     }
+
+    /// Requests made and bytes received by the atlas readers so far.
+    ///
+    /// ### Returns
+    ///
+    /// `(requests, bytes)` per experiment, in atlas order.
+    fn io_stats(&self) -> Vec<(u64, u64)> {
+        self.inner
+            .io_stats()
+            .into_iter()
+            .map(|s| (s.requests, s.bytes))
+            .collect()
+    }
+
+    /// Mann-Whitney DGE between two groups, see `methods::mann_whitney`.
+    ///
+    /// ### Params
+    ///
+    /// * `grp_1` - Dense cell indices of group 1
+    /// * `grp_2` - Dense cell indices of group 2
+    /// * `min_proportion` - Minimum proportion of expressing cells in either
+    ///   group
+    /// * `alternative` - `"twosided"`, `"greater"` or `"less"`
+    ///
+    /// ### Returns
+    ///
+    /// Dict with `lfc`, `auroc`, `prop1`, `prop2`, `z_scores`, `p_values` and
+    /// `fdr` over the kept genes and the universe-long `genes_to_keep`.
+    fn mann_whitney<'py>(
+        &self,
+        py: Python<'py>,
+        grp_1: PyReadonlyArray1<'py, i64>,
+        grp_2: PyReadonlyArray1<'py, i64>,
+        min_proportion: f32,
+        alternative: &str,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let g1 = to_usize(&grp_1, "cell")?;
+        let g2 = to_usize(&grp_2, "cell")?;
+        let res = py
+            .detach(|| methods::mann_whitney(&self.inner, &g1, &g2, min_proportion, alternative))
+            .map_err(to_py)?;
+        let out = PyDict::new(py);
+        out.set_item("lfc", res.lfc.into_pyarray(py))?;
+        out.set_item("auroc", res.auroc.into_pyarray(py))?;
+        out.set_item("prop1", res.prop1.into_pyarray(py))?;
+        out.set_item("prop2", res.prop2.into_pyarray(py))?;
+        out.set_item("z_scores", res.z_scores.into_pyarray(py))?;
+        out.set_item("p_values", res.p_vals.into_pyarray(py))?;
+        out.set_item("fdr", res.fdr.into_pyarray(py))?;
+        out.set_item("genes_to_keep", res.genes_to_keep.into_pyarray(py))?;
+        Ok(out)
+    }
+
+    /// AUCell scores, see `methods::aucell`.
+    ///
+    /// ### Params
+    ///
+    /// * `gene_sets` - Universe gene ids per set
+    /// * `cells` - Dense cell indices, in output order
+    /// * `auc_type` - `"recovery"`, `"mannwhitney"` or `"ap"`
+    /// * `max_rank` - Rank cutoff for the recovery AUC, `None` to auto-pick
+    ///
+    /// ### Returns
+    ///
+    /// Scores, sets x cells, flattened row-major.
+    fn aucell<'py>(
+        &self,
+        py: Python<'py>,
+        gene_sets: Vec<PyReadonlyArray1<'py, i64>>,
+        cells: PyReadonlyArray1<'py, i64>,
+        auc_type: &str,
+        max_rank: Option<usize>,
+    ) -> PyResult<Bound<'py, PyArray1<f32>>> {
+        let sets = gene_sets
+            .iter()
+            .map(|s| to_usize(s, "gene"))
+            .collect::<PyResult<Vec<_>>>()?;
+        let cells = to_usize(&cells, "cell")?;
+        let kind = parse_auc_type(auc_type)
+            .ok_or_else(|| PyValueError::new_err(format!("unknown auc_type '{auc_type}'")))?;
+        let scores = py
+            .detach(|| methods::aucell(&self.inner, &sets, &cells, kind, max_rank))
+            .map_err(to_py)?;
+        Ok(scores.concat().into_pyarray(py))
+    }
+
+    /// VST HVG statistics per experiment, see `methods::hvg`.
+    ///
+    /// ### Params
+    ///
+    /// * `cells` - Dense cell indices, distinct
+    /// * `loess_span` - Span of the loess fit
+    /// * `clip_max` - Clip of the standardised values, `None` for the square
+    ///   root of the cell count
+    ///
+    /// ### Returns
+    ///
+    /// One `(experiment, mean, var, var_exp, var_std)` per experiment holding
+    /// any of the cells, over its local genes.
+    fn hvg<'py>(
+        &self,
+        py: Python<'py>,
+        cells: PyReadonlyArray1<'py, i64>,
+        loess_span: f32,
+        clip_max: Option<f32>,
+    ) -> PyResult<Vec<HvgParts<'py>>> {
+        let cells = to_usize(&cells, "cell")?;
+        let res = py
+            .detach(|| methods::hvg(&self.inner, &cells, loess_span, clip_max))
+            .map_err(to_py)?;
+        Ok(res
+            .into_iter()
+            .map(|(e, r)| {
+                (
+                    e,
+                    r.mean.into_pyarray(py),
+                    r.var.into_pyarray(py),
+                    r.var_exp.into_pyarray(py),
+                    r.var_std.into_pyarray(py),
+                )
+            })
+            .collect())
+    }
+
+    /// Pseudobulk groups of cells over the universe genes.
+    ///
+    /// ### Params
+    ///
+    /// * `groups` - Dense cell indices per group
+    /// * `kind` - `"raw"` sums the counts, `"norm"` averages the log-CPM
+    ///
+    /// ### Returns
+    ///
+    /// CSR parts `(data, indices, indptr, shape)`, groups x universe genes.
+    fn pseudobulk<'py>(
+        &self,
+        py: Python<'py>,
+        groups: Vec<PyReadonlyArray1<'py, i64>>,
+        kind: &str,
+    ) -> PyResult<BulkParts<'py>> {
+        let groups = groups
+            .iter()
+            .map(|g| to_usize(g, "cell"))
+            .collect::<PyResult<Vec<_>>>()?;
+        let n_cells = self.inner.n_cells();
+        if let Some(&cell) = groups.iter().flatten().find(|&&c| c >= n_cells) {
+            return Err(to_py(BxAtlasError::CellOutOfRange { cell, n_cells }));
+        }
+        let kind = parse_pseudo_bulk(kind)
+            .ok_or_else(|| PyValueError::new_err(format!("unknown pseudobulk kind '{kind}'")))?;
+        let csr = py
+            .detach(|| get_pseudo_bulked_counts_sparse(&self.inner, &groups, kind, 0))
+            .map_err(|e| to_py(e.into()))?;
+        Ok((
+            csr.data.into_pyarray(py),
+            csr.indices.into_pyarray(py),
+            csr.indptr.into_pyarray(py),
+            csr.shape,
+        ))
+    }
 }
+
+/////////////
+// Helpers //
+/////////////
+
+/// A decoded h5ad column as `(kind, values)`: `"int"`, `"float"`, `"bool"`
+/// and `"str"` carry a list with `None` for missing, `"cat"` carries
+/// `(codes, categories)`.
+///
+/// ### Params
+///
+/// * `py` - The interpreter
+/// * `col` - The column
+///
+/// ### Returns
+///
+/// The tuple.
+fn column_to_py(py: Python<'_>, col: ColumnData) -> PyResult<Bound<'_, PyAny>> {
+    let t = match col {
+        ColumnData::Integer(v) => ("int", v).into_pyobject(py)?.into_any(),
+        ColumnData::Double(v) => ("float", v).into_pyobject(py)?.into_any(),
+        ColumnData::Boolean(v) => ("bool", v).into_pyobject(py)?.into_any(),
+        ColumnData::String(v) => ("str", v).into_pyobject(py)?.into_any(),
+        ColumnData::Categorical { codes, categories } => {
+            ("cat", (codes.into_pyarray(py), categories))
+                .into_pyobject(py)?
+                .into_any()
+        }
+    };
+    Ok(t)
+}
+
+////////////
+// Python //
+////////////
 
 /// Write the raw counts of an h5ad file as a local v5 cell store.
 ///
@@ -415,39 +655,26 @@ fn store_dims(src: PathBuf) -> PyResult<(usize, usize)> {
     Ok((dims.total_cells, dims.total_genes))
 }
 
-/// A decoded h5ad column as `(kind, values)`: `"int"`, `"float"`, `"bool"`
-/// and `"str"` carry a list with `None` for missing, `"cat"` carries
-/// `(codes, categories)`.
+/// Set how reads talk to object storage for the whole process, see
+/// `remote::ReadSettings`.
 ///
 /// ### Params
 ///
-/// * `py` - The interpreter
-/// * `col` - The column
-///
-/// ### Returns
-///
-/// The tuple.
-fn column_to_py(py: Python<'_>, col: ColumnData) -> PyResult<Bound<'_, PyAny>> {
-    let t = match col {
-        ColumnData::Integer(v) => ("int", v).into_pyobject(py)?.into_any(),
-        ColumnData::Double(v) => ("float", v).into_pyobject(py)?.into_any(),
-        ColumnData::Boolean(v) => ("bool", v).into_pyobject(py)?.into_any(),
-        ColumnData::String(v) => ("str", v).into_pyobject(py)?.into_any(),
-        ColumnData::Categorical { codes, categories } => {
-            ("cat", (codes.into_pyarray(py), categories))
-                .into_pyobject(py)?
-                .into_any()
-        }
-    };
-    Ok(t)
+/// * `preset` - `"remote"` or `"in_region"`
+/// * `max_requests` - Overrides the preset's GETs in flight
+/// * `coalesce_gap` - Overrides the preset's gap in bytes
+#[pyfunction]
+#[pyo3(signature = (preset, max_requests=None, coalesce_gap=None))]
+fn set_read_settings(
+    preset: &str,
+    max_requests: Option<usize>,
+    coalesce_gap: Option<u64>,
+) -> PyResult<()> {
+    let mut s = remote::ReadSettings::preset(preset).map_err(to_py)?;
+    s.max_requests = max_requests.unwrap_or(s.max_requests);
+    s.coalesce_gap = coalesce_gap.unwrap_or(s.coalesce_gap);
+    remote::set_read_settings(s).map_err(to_py)
 }
-
-/// Columns of an h5ad dataframe (`obs` or `var`), decoded by bixverse.
-type FrameParts<'py> = (
-    Option<Bound<'py, PyAny>>,
-    Vec<(String, Bound<'py, PyAny>)>,
-    Vec<String>,
-);
 
 /// Read an h5ad dataframe group.
 ///
@@ -485,6 +712,7 @@ fn _bxatlas(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(h5ad_to_store, m)?)?;
     m.add_function(wrap_pyfunction!(ingest_store, m)?)?;
     m.add_function(wrap_pyfunction!(read_h5ad_frame, m)?)?;
+    m.add_function(wrap_pyfunction!(set_read_settings, m)?)?;
     m.add_function(wrap_pyfunction!(store_dims, m)?)?;
     Ok(())
 }

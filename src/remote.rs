@@ -7,7 +7,7 @@
 //! merged and long spans split (see [`get_ranges_split`]), and decodes them
 //! with the bixverse codec. Every request and the bytes it returned are
 //! counted, see [`IoStats`]. The API is synchronous; a process-wide tokio
-//! runtime drives the requests.
+//! runtime drives the requests, as many at once as [`ReadSettings`] allows.
 
 use bixverse_sc_data::prelude::*;
 use bixverse_sc_data::store::chunk_index::StoreChunkIndex;
@@ -28,25 +28,34 @@ use crate::errors::BxAtlasError;
 use crate::ingest::RNA;
 use crate::manifest::{MANIFEST_FILE, Manifest, Table};
 
+////////////
+// Consts //
+////////////
+
 /// Shards fetched at the same time, each with up to [`GET_CONCURRENCY`] GETs
 /// of its own. Not tuned.
 const SHARD_CONCURRENCY: usize = 16;
 
-/// Gene chunk ranges closer than this share one GET. `object_store` merges
-/// up to 1 MB apart, which on a scattered gene list sends mostly gaps.
-const GENE_COALESCE_GAP: u64 = 64 * 1024;
-
-/// Cell chunk ranges closer than this share one GET, as `object_store`
-/// merges them. Cells are small and dense, so a cell subset leaves gaps of a
-/// few tens of KB; a smaller gap multiplied GETs and cost time on MinIO.
-const CELL_COALESCE_GAP: u64 = 1024 * 1024;
-
 /// Longest GET; longer merged spans are split so they stream in parallel.
 const MAX_GET: u64 = 8 * 1024 * 1024;
 
-/// GETs in flight per object. A scattered gene list (HVG pass 2) turns into
-/// hundreds of small GETs, so latency, not bandwidth, sets it.
+/// GETs queued per object; [`ReadSettings::max_requests`] bounds how many
+/// run.
 const GET_CONCURRENCY: usize = 64;
+
+///////////
+// Types //
+///////////
+
+/// Genes fetched ahead, and the fetch behind them.
+type GeneReadahead = (
+    Vec<usize>,
+    tokio::task::JoinHandle<Result<Vec<Bytes>, BxAtlasError>>,
+);
+
+/////////////
+// RUNTIME //
+/////////////
 
 /// Drives the requests behind the synchronous API, shared by every
 /// experiment in the process: one worker pool, not one per experiment.
@@ -67,6 +76,150 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, BxAtlasError> {
     // a concurrent first call may have won; its runtime is as good
     let _ = RUNTIME.set(rt);
     Ok(RUNTIME.get().expect("set above"))
+}
+
+/// The settings in force and the semaphore that bounds GETs by them, shared
+/// by every experiment: an atlas reads its experiments in parallel, so a
+/// per-read limit would multiply.
+type Active = (ReadSettings, Arc<tokio::sync::Semaphore>);
+
+/// The active settings, `None` until the first read or
+/// [`set_read_settings`].
+static SETTINGS: Mutex<Option<Active>> = Mutex::new(None);
+
+/// Set how reads talk to object storage, for the whole process.
+///
+/// Takes precedence over the environment, see [`ReadSettings`]. GETs already
+/// running finish under the old settings.
+///
+/// ### Params
+///
+/// * `settings` - A preset such as [`ReadSettings::IN_REGION`], or your own
+///
+/// ### Returns
+///
+/// `Ok(())`, or [`BxAtlasError::InvalidArgument`] for `max_requests == 0`.
+pub fn set_read_settings(settings: ReadSettings) -> Result<(), BxAtlasError> {
+    *SETTINGS.lock().expect("settings lock") = Some(activate(settings)?);
+    Ok(())
+}
+
+/// Check settings and size their semaphore.
+///
+/// ### Params
+///
+/// * `s` - The settings
+///
+/// ### Returns
+///
+/// The settings and semaphore, or [`BxAtlasError::InvalidArgument`] for
+/// `max_requests == 0`.
+fn activate(s: ReadSettings) -> Result<Active, BxAtlasError> {
+    if s.max_requests == 0 {
+        return Err(BxAtlasError::InvalidArgument(
+            "max_requests must be at least 1".into(),
+        ));
+    }
+    Ok((s, Arc::new(tokio::sync::Semaphore::new(s.max_requests))))
+}
+
+/// The active settings: those of [`set_read_settings`], else read from the
+/// environment on first use.
+///
+/// ### Returns
+///
+/// The settings and their semaphore, or [`BxAtlasError::InvalidArgument`] for
+/// an environment variable that does not parse.
+fn active() -> Result<Active, BxAtlasError> {
+    let mut cur = SETTINGS.lock().expect("settings lock");
+    if cur.is_none() {
+        *cur = Some(activate(ReadSettings::from_env()?)?);
+    }
+    Ok(cur.clone().expect("set above"))
+}
+
+/////////////
+// Structs //
+/////////////
+
+/// How reads talk to object storage: one pair for the whole process, set with
+/// [`set_read_settings`] or from the environment.
+///
+/// The two fields trade off. Fetching a gap between two chunk ranges pays
+/// while it costs less than a request slot, so the best gap grows with
+/// bandwidth times latency over `max_requests`. Pick a preset for where the
+/// reader runs, or measure your own pair.
+///
+/// Without [`set_read_settings`], `BXATLAS_READ_SETTINGS` (`remote` or
+/// `in_region`) picks the preset, [`Self::REMOTE`] if unset, and
+/// `BXATLAS_MAX_REQUESTS` and `BXATLAS_COALESCE_GAP` override its fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadSettings {
+    /// GETs in flight across the process, at least 1.
+    pub max_requests: usize,
+    /// Chunk ranges at most this many bytes apart share one GET.
+    pub coalesce_gap: u64,
+}
+
+impl ReadSettings {
+    /// Outside the bucket's region, e.g. a laptop. More than about 40 open
+    /// connections from a laptop to S3 stall single GETs for seconds.
+    pub const REMOTE: Self = Self {
+        max_requests: 32,
+        coalesce_gap: 64 * 1024,
+    };
+
+    /// EC2 in the bucket's region. Tuned on a t2.2xlarge (about 100 MB/s);
+    /// an instance with more bandwidth may want a larger gap.
+    pub const IN_REGION: Self = Self {
+        max_requests: 256,
+        coalesce_gap: 16 * 1024,
+    };
+
+    /// A preset by name.
+    ///
+    /// ### Params
+    ///
+    /// * `name` - `"remote"` or `"in_region"`
+    ///
+    /// ### Returns
+    ///
+    /// The preset, or [`BxAtlasError::InvalidArgument`] for another name.
+    pub fn preset(name: &str) -> Result<Self, BxAtlasError> {
+        match name {
+            "remote" => Ok(Self::REMOTE),
+            "in_region" => Ok(Self::IN_REGION),
+            _ => Err(BxAtlasError::InvalidArgument(format!(
+                "unknown read settings '{name}', expected 'remote' or 'in_region'"
+            ))),
+        }
+    }
+
+    /// The settings the environment asks for, see [`ReadSettings`].
+    ///
+    /// ### Returns
+    ///
+    /// The settings, or [`BxAtlasError::InvalidArgument`] for a variable that
+    /// does not parse.
+    fn from_env() -> Result<Self, BxAtlasError> {
+        let var = |k: &str| std::env::var(k).ok();
+        let number = |k: &str, v: String| {
+            v.parse::<u64>().map_err(|_| {
+                BxAtlasError::InvalidArgument(format!("{k}={v} is not a whole number"))
+            })
+        };
+        let mut s = match var("BXATLAS_READ_SETTINGS") {
+            Some(name) => Self::preset(&name)?,
+            None => Self::REMOTE,
+        };
+        if let Some(v) = var("BXATLAS_MAX_REQUESTS") {
+            s.max_requests = number("BXATLAS_MAX_REQUESTS", v)? as usize;
+        }
+        if let Some(v) = var("BXATLAS_COALESCE_GAP") {
+            s.coalesce_gap = number("BXATLAS_COALESCE_GAP", v)?;
+        }
+        Ok(s)
+    }
 }
 
 /// Requests made and bytes received by one [`Experiment`] since it was opened.
@@ -120,12 +273,6 @@ pub struct Experiment {
     io: Arc<IoCounters>,
 }
 
-/// Genes fetched ahead, and the fetch behind them.
-type GeneReadahead = (
-    Vec<usize>,
-    tokio::task::JoinHandle<Result<Vec<Bytes>, BxAtlasError>>,
-);
-
 impl Drop for Experiment {
     fn drop(&mut self) {
         if let Some((_, h)) = self.readahead.get_mut().ok().and_then(Option::take) {
@@ -147,6 +294,7 @@ impl Experiment {
     ///
     /// The experiment, or an error for a missing or invalid manifest.
     pub fn open(url: &str) -> Result<Self, BxAtlasError> {
+        active()?;
         let rt = runtime()?;
         let (store, root) = store_for(url)?;
         let path = object_path(&root, MANIFEST_FILE)?;
@@ -264,7 +412,7 @@ impl Experiment {
         )?;
 
         let parts = groups
-            .iter()
+            .par_iter()
             .zip(&fetched)
             .map(|((s, locals), bytes)| {
                 let slices: Vec<&[u8]> = bytes.iter().map(Bytes::as_ref).collect();
@@ -286,7 +434,7 @@ impl Experiment {
                 (g, row)
             })
             .collect();
-        Ok(gather_rows(&rows, &parts, ms.n_genes))
+        Ok(gather_rows(&rows, parts, ms.n_genes))
     }
 
     /// Fetch and parse the header and tail of every listed shard not yet
@@ -473,7 +621,6 @@ impl Experiment {
                     self.store.as_ref(),
                     &path,
                     &ranges(genes)?,
-                    GENE_COALESCE_GAP,
                     &self.io,
                 ))?
             }
@@ -482,9 +629,9 @@ impl Experiment {
         if !next.is_empty() {
             let (store, io, ranges) =
                 (Arc::clone(&self.store), Arc::clone(&self.io), ranges(next)?);
-            let h = self.rt.spawn(async move {
-                get_ranges_split(store.as_ref(), &path, &ranges, GENE_COALESCE_GAP, &io).await
-            });
+            let h = self
+                .rt
+                .spawn(async move { get_ranges_split(store.as_ref(), &path, &ranges, &io).await });
             *self.readahead.lock().expect("readahead lock") = Some((next.to_vec(), h));
         }
         Ok((index, bytes))
@@ -507,14 +654,7 @@ impl Experiment {
             .map(|&c| index.chunk_range(c))
             .collect::<Result<Vec<_>, _>>()?;
         let path = object_path(&self.root, &self.manifest.measurement(RNA)?.shards[s].path)?;
-        get_ranges_split(
-            self.store.as_ref(),
-            &path,
-            &ranges,
-            CELL_COALESCE_GAP,
-            &self.io,
-        )
-        .await
+        get_ranges_split(self.store.as_ref(), &path, &ranges, &self.io).await
     }
 
     /// Fetch one byte range and count it in [`Self::io_stats`].
@@ -531,7 +671,8 @@ impl Experiment {
         &self,
         path: &ObjectPath,
         range: Range<u64>,
-    ) -> object_store::Result<Bytes> {
+    ) -> Result<Bytes, BxAtlasError> {
+        let _permit = active()?.1.acquire_owned().await.expect("never closed");
         let b = self.store.get_range(path, range).await?;
         self.io.add(&b);
         Ok(b)
@@ -551,132 +692,9 @@ impl Experiment {
     }
 }
 
-/// Copy rows of decoded parts into one CSR matrix.
-///
-/// ### Params
-///
-/// * `rows` - `(part, row within part)` for every output row, in output order
-/// * `parts` - Decoded CSR parts
-/// * `n_genes` - Columns
-///
-/// ### Returns
-///
-/// The CSR.
-pub(crate) fn gather_rows<T>(
-    rows: &[(usize, usize)],
-    parts: &[CompressedSparseData2<T, f32>],
-    n_genes: usize,
-) -> CompressedSparseData2<T, f32>
-where
-    T: BixverseNumeric,
-{
-    let has_norm = parts.first().is_some_and(|p| p.data_2.is_some());
-    let mut data = Vec::new();
-    let mut data_2 = has_norm.then(Vec::new);
-    let mut indices = Vec::new();
-    let mut indptr = Vec::with_capacity(rows.len() + 1);
-    indptr.push(0u64);
-    for &(part, row) in rows {
-        let p = &parts[part];
-        let span = p.indptr[row] as usize..p.indptr[row + 1] as usize;
-        if !p.data.is_empty() {
-            data.extend_from_slice(&p.data[span.clone()]);
-        }
-        if let (Some(out), Some(src)) = (data_2.as_mut(), p.data_2.as_ref()) {
-            out.extend_from_slice(&src[span.clone()]);
-        }
-        indices.extend_from_slice(&p.indices[span]);
-        indptr.push(indices.len() as u64);
-    }
-    CompressedSparseData2 {
-        data,
-        indices,
-        indptr,
-        cs_type: CompressedSparseFormat::Csr,
-        data_2,
-        shape: (rows.len(), n_genes),
-    }
-}
-
-/// Fetch byte ranges of one object: ranges at most `gap` apart share a span,
-/// spans are cut into GETs of at most [`MAX_GET`], and [`GET_CONCURRENCY`]
-/// GETs run at once.
-///
-/// ### Params
-///
-/// * `store` - The store
-/// * `path` - The object
-/// * `ranges` - Byte ranges, any order, may overlap
-/// * `gap` - Largest gap fetched to merge two ranges
-/// * `io` - Counts every GET
-///
-/// ### Returns
-///
-/// One buffer per range, in the order of `ranges`.
-async fn get_ranges_split(
-    store: &dyn ObjectStore,
-    path: &ObjectPath,
-    ranges: &[Range<u64>],
-    gap: u64,
-    io: &IoCounters,
-) -> Result<Vec<Bytes>, BxAtlasError> {
-    let mut sorted: Vec<&Range<u64>> = ranges.iter().collect();
-    sorted.sort_unstable_by_key(|r| r.start);
-    let mut spans: Vec<Range<u64>> = Vec::new();
-    for r in sorted {
-        match spans.last_mut() {
-            Some(s) if r.start <= s.end + gap => s.end = s.end.max(r.end),
-            _ => spans.push(r.clone()),
-        }
-    }
-    let gets: Vec<Range<u64>> = spans
-        .iter()
-        .flat_map(|s| {
-            (s.start..s.end)
-                .step_by(MAX_GET as usize)
-                .map(|a| a..(a + MAX_GET).min(s.end))
-        })
-        .collect();
-    // collected first: a lazy `map` here trips the `Send` check of a spawned
-    // readahead
-    let futs: Vec<_> = gets
-        .iter()
-        .map(|g| async move {
-            let b = store.get_range(path, g.clone()).await?;
-            io.add(&b);
-            Ok::<_, object_store::Error>(b)
-        })
-        .collect();
-    let parts: Vec<Bytes> = stream::iter(futs)
-        .buffered(GET_CONCURRENCY)
-        .try_collect()
-        .await?;
-
-    // stitch the GETs of each span back together; spans of one GET stay as is
-    let mut parts = parts.into_iter();
-    let joined: Vec<Bytes> = spans
-        .iter()
-        .map(|s| {
-            let n = (s.end - s.start).div_ceil(MAX_GET) as usize;
-            if n == 1 {
-                return parts.next().expect("one GET per span part");
-            }
-            let mut buf = Vec::with_capacity((s.end - s.start) as usize);
-            for p in parts.by_ref().take(n) {
-                buf.extend_from_slice(&p);
-            }
-            Bytes::from(buf)
-        })
-        .collect();
-    Ok(ranges
-        .iter()
-        .map(|r| {
-            let i = spans.partition_point(|s| s.start <= r.start) - 1;
-            let at = spans[i].start;
-            joined[i].slice((r.start - at) as usize..(r.end - at) as usize)
-        })
-        .collect())
-}
+/////////////
+// Helpers //
+/////////////
 
 /// The object store and root for an experiment URL.
 ///
@@ -729,9 +747,197 @@ fn object_path(root: &str, rel: &str) -> Result<ObjectPath, BxAtlasError> {
     ObjectPath::parse(full).map_err(|e| BxAtlasError::ObjectStore(e.into()))
 }
 
-////////////////////////////
-// SingleCellReading impl //
-////////////////////////////
+/// Rows per parallel block of [`gather_rows`].
+const GATHER_BLOCK: usize = 4096;
+
+/// Copy rows of decoded parts into one CSR matrix, blocks of rows in
+/// parallel.
+///
+/// ### Params
+///
+/// * `rows` - `(part, row within part)` for every output row, in output order
+/// * `parts` - Decoded CSR parts
+/// * `n_genes` - Columns
+///
+/// ### Returns
+///
+/// The CSR; the only part itself, without a copy, when `rows` is every row
+/// of a single part in order.
+pub(crate) fn gather_rows<T>(
+    rows: &[(usize, usize)],
+    mut parts: Vec<CompressedSparseData2<T, f32>>,
+    n_genes: usize,
+) -> CompressedSparseData2<T, f32>
+where
+    T: BixverseNumeric,
+{
+    if parts.len() == 1
+        && rows.len() == parts[0].indptr.len() - 1
+        && rows.iter().enumerate().all(|(i, &r)| r == (0, i))
+    {
+        let mut p = parts.pop().expect("one part");
+        p.shape = (rows.len(), n_genes);
+        return p;
+    }
+    let mut indptr = Vec::with_capacity(rows.len() + 1);
+    indptr.push(0u64);
+    for &(part, row) in rows {
+        let p = &parts[part];
+        indptr.push(indptr[indptr.len() - 1] + p.indptr[row + 1] - p.indptr[row]);
+    }
+    let nnz = indptr[rows.len()] as usize;
+    // zero-filled with calloc for the primitive types, then overwritten
+    let mut indices = vec![0u32; nnz];
+    copy_rows(&mut indices, rows, &indptr, &parts, |p| &p.indices);
+    let mut data = Vec::new();
+    if parts.iter().any(|p| !p.data.is_empty()) {
+        data = vec![T::default(); nnz];
+        copy_rows(&mut data, rows, &indptr, &parts, |p| &p.data);
+    }
+    let data_2 = parts.first().is_some_and(|p| p.data_2.is_some()).then(|| {
+        let mut out = vec![0f32; nnz];
+        copy_rows(&mut out, rows, &indptr, &parts, |p| {
+            p.data_2.as_deref().expect("every part has the layer")
+        });
+        out
+    });
+    CompressedSparseData2 {
+        data,
+        indices,
+        indptr,
+        cs_type: CompressedSparseFormat::Csr,
+        data_2,
+        shape: (rows.len(), n_genes),
+    }
+}
+
+/// Copy one array of every output row from its part into `out`, blocks of
+/// [`GATHER_BLOCK`] rows in parallel.
+///
+/// ### Params
+///
+/// * `out` - Destination, `indptr[rows.len()]` long
+/// * `rows` - See [`gather_rows`]
+/// * `indptr` - Output row offsets
+/// * `parts` - Decoded CSR parts
+/// * `array` - The array of a part to copy from
+fn copy_rows<P, E>(
+    out: &mut [E],
+    rows: &[(usize, usize)],
+    indptr: &[u64],
+    parts: &[CompressedSparseData2<P, f32>],
+    array: impl Fn(&CompressedSparseData2<P, f32>) -> &[E] + Sync,
+) where
+    P: BixverseNumeric,
+    E: Copy + Send + Sync,
+{
+    let mut blocks = Vec::with_capacity(rows.len().div_ceil(GATHER_BLOCK));
+    let mut rest = out;
+    for start in (0..rows.len()).step_by(GATHER_BLOCK) {
+        let end = (start + GATHER_BLOCK).min(rows.len());
+        let (block, tail) = rest.split_at_mut((indptr[end] - indptr[start]) as usize);
+        blocks.push((start..end, block));
+        rest = tail;
+    }
+    blocks.into_par_iter().for_each(|(span, block)| {
+        let mut at = 0;
+        for &(part, row) in &rows[span] {
+            let p = &parts[part];
+            let src = &array(p)[p.indptr[row] as usize..p.indptr[row + 1] as usize];
+            block[at..at + src.len()].copy_from_slice(src);
+            at += src.len();
+        }
+    });
+}
+
+/// Fetch byte ranges of one object: ranges at most
+/// [`ReadSettings::coalesce_gap`] apart
+/// share a span, and spans are cut into GETs of at most [`MAX_GET`].
+///
+/// ### Params
+///
+/// * `store` - The store
+/// * `path` - The object
+/// * `ranges` - Byte ranges, any order, may overlap
+/// * `io` - Counts every GET
+///
+/// ### Returns
+///
+/// One buffer per range, in the order of `ranges`.
+async fn get_ranges_split(
+    store: &dyn ObjectStore,
+    path: &ObjectPath,
+    ranges: &[Range<u64>],
+    io: &IoCounters,
+) -> Result<Vec<Bytes>, BxAtlasError> {
+    let (settings, requests) = active()?;
+    let mut sorted: Vec<&Range<u64>> = ranges.iter().collect();
+    sorted.sort_unstable_by_key(|r| r.start);
+    let mut spans: Vec<Range<u64>> = Vec::new();
+    for r in sorted {
+        match spans.last_mut() {
+            Some(s) if r.start <= s.end + settings.coalesce_gap => s.end = s.end.max(r.end),
+            _ => spans.push(r.clone()),
+        }
+    }
+    let gets: Vec<Range<u64>> = spans
+        .iter()
+        .flat_map(|s| {
+            (s.start..s.end)
+                .step_by(MAX_GET as usize)
+                .map(|a| a..(a + MAX_GET).min(s.end))
+        })
+        .collect();
+    // collected first: a lazy `map` here trips the `Send` check of a spawned
+    // readahead
+    let requests = &requests;
+    let futs: Vec<_> = gets
+        .iter()
+        .map(|g| async move {
+            let _permit = requests.acquire().await.expect("never closed");
+            let b = store.get_range(path, g.clone()).await?;
+            io.add(&b);
+            Ok::<_, object_store::Error>(b)
+        })
+        .collect();
+    let parts: Vec<Bytes> = stream::iter(futs)
+        .buffered(GET_CONCURRENCY)
+        .try_collect()
+        .await?;
+
+    // stitch the GETs of each span back together; spans of one GET stay as is
+    let mut parts = parts.into_iter();
+    let joined: Vec<Bytes> = spans
+        .iter()
+        .map(|s| {
+            let n = (s.end - s.start).div_ceil(MAX_GET) as usize;
+            if n == 1 {
+                return parts.next().expect("one GET per span part");
+            }
+            let mut buf = Vec::with_capacity((s.end - s.start) as usize);
+            for p in parts.by_ref().take(n) {
+                buf.extend_from_slice(&p);
+            }
+            Bytes::from(buf)
+        })
+        .collect();
+    Ok(ranges
+        .iter()
+        .map(|r| {
+            let i = spans.partition_point(|s| s.start <= r.start) - 1;
+            let at = spans[i].start;
+            joined[i].slice((r.start - at) as usize..(r.end - at) as usize)
+        })
+        .collect())
+}
+
+///////////////////////
+// SingleCellReading //
+///////////////////////
+
+/////////////
+// Helpers //
+/////////////
 
 /// Map a bxatlas error into the upstream error type at the trait boundary.
 ///
@@ -937,6 +1143,16 @@ mod tests {
     fn test_remote_single_shard() {
         let (_d, src, exp) = setup(7, 100);
         assert_same(&src, &exp, &[6, 0, 3]);
+        // every row of the one part in order: returned without a copy
+        assert_same(&src, &exp, &(0..7).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn test_remote_gather_crosses_blocks() {
+        let n = 2 * GATHER_BLOCK + 17;
+        let (_d, src, exp) = setup(n, 3000);
+        let cells: Vec<usize> = (0..n).rev().chain([5, 5]).collect();
+        assert_same(&src, &exp, &cells);
     }
 
     #[test]
@@ -1075,6 +1291,7 @@ mod tests {
         let rt = runtime().unwrap();
         rt.block_on(store.put(&path, data.clone().into())).unwrap();
         let m = MAX_GET;
+        let gap = active().unwrap().0.coalesce_gap;
         let ranges = vec![
             // straddles two GETs, out of order, far from the next one
             m - 100..m + 100,
@@ -1082,7 +1299,7 @@ mod tests {
             // overlaps the first, and one past the gap
             m - 50..m + 3000,
             20..30,
-            10 + GENE_COALESCE_GAP + 1..10 + GENE_COALESCE_GAP + 9,
+            10 + gap + 1..10 + gap + 9,
             // a span cut into three GETs
             5..n as u64,
         ];
@@ -1091,7 +1308,6 @@ mod tests {
                 &store,
                 &path,
                 &ranges,
-                GENE_COALESCE_GAP,
                 &IoCounters::default(),
             ))
             .unwrap();

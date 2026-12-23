@@ -17,6 +17,10 @@ use rayon::prelude::*;
 
 use crate::errors::BxAtlasError;
 
+////////////
+// Consts //
+////////////
+
 /// Cells the HVG and PCA fit runs on.
 const N_FIT_CELLS: usize = 50_000;
 
@@ -40,89 +44,9 @@ const LOESS_SPAN: f32 = 0.3;
 /// Cells projected per batch.
 const PROJECT_BATCH: usize = 10_000;
 
-/// Order the cells of a store by expression.
-///
-/// ### Params
-///
-/// * `src` - A cell-based v5 store
-/// * `n_clusters` - k-means centroids, `None` for [`N_CLUSTERS`] (at most
-///   `n_cells`)
-/// * `seed` - Seed for the PCA and k-means
-///
-/// ### Returns
-///
-/// Source cell of every output cell, a permutation of `0..n_cells`. Within a
-/// cluster cells keep their source order.
-pub fn auto_cell_order(
-    src: &str,
-    n_clusters: Option<usize>,
-    seed: usize,
-) -> Result<Vec<usize>, BxAtlasError> {
-    let reader = ParallelSparseReader::new(src)?;
-    let dims = reader.dims();
-    let n = dims.total_cells;
-    if !dims.cell_based || n == 0 {
-        return Err(BxAtlasError::InvalidArgument(format!(
-            "{src} is not a non-empty cell-based store"
-        )));
-    }
-    let k = n_clusters.unwrap_or(N_CLUSTERS.min(n));
-    if k == 0 || k > n {
-        return Err(BxAtlasError::InvalidArgument(format!(
-            "n_clusters must be in 1..={n}"
-        )));
-    }
-
-    // evenly spaced, so every sample of a sample-ordered source is in the fit
-    let n_fit = n.min(N_FIT_CELLS);
-    let fit: Vec<usize> = (0..n_fit).map(|i| i * n / n_fit).collect();
-    let subset = read_cell_subset(&reader, &fit)?;
-    let counts = InMemoryCounts::from_sparse(&subset, reader.target_size())?;
-    let local: Vec<usize> = (0..n_fit).collect();
-
-    let hvg = get_hvg_vst(&counts.genes(), &local, LOESS_SPAN, None, 0)?;
-    let mut genes: Vec<usize> = (0..dims.total_genes).collect();
-    // NaN (genes without counts in the fit) rank last
-    let key = |g: usize| -> f64 {
-        let v = hvg.var_std[g];
-        if v.is_nan() { f64::NEG_INFINITY } else { v }
-    };
-    genes.sort_by(|&a, &b| key(b).total_cmp(&key(a)));
-    genes.truncate(N_HVG.min(genes.len()));
-    genes.sort_unstable();
-
-    let params = SingleCellPcaParams::default();
-    let n_pcs = N_PCS.min(genes.len() - 1).min(n_fit - 1).max(1);
-    let pca = |n_pcs| {
-        pca_on_sc_sparse_stats(
-            &counts.genes(),
-            &local,
-            &genes,
-            n_pcs,
-            &params,
-            None,
-            seed,
-            0,
-        )
-    };
-    // small or low-rank experiments: retry with fewer PCs
-    let (_, loadings, _, means, sds) = match pca(n_pcs) {
-        Err(ScErrors::PcaTooFewComponents { found, .. }) if n_pcs > N_PCS_FALLBACK => {
-            pca(N_PCS_FALLBACK.min(found).max(1))?
-        }
-        res => res?,
-    };
-
-    let scores = project_all(&reader, &genes, &means, &sds, loadings.as_ref(), &params)?;
-    let (centroids, assignment) =
-        k_means_clusters(scores.as_ref(), "euclidean", k, None, seed, false)
-            .map_err(|e| BxAtlasError::Clustering(e.to_string()))?;
-
-    let rank = chain_centroids(centroids.as_ref());
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by_key(|&c| rank[assignment[c]]);
-    Ok(order)
-}
+/////////////
+// Helpers //
+/////////////
 
 /// Project every cell of a store onto the PCs of the fit.
 ///
@@ -238,6 +162,94 @@ fn chain_centroids(centroids: MatRef<'_, f32>) -> Vec<usize> {
         }
     }
     rank
+}
+
+////////////
+// Public //
+////////////
+
+/// Order the cells of a store by expression.
+///
+/// ### Params
+///
+/// * `src` - A cell-based v5 store
+/// * `n_clusters` - k-means centroids, `None` for [`N_CLUSTERS`] (at most
+///   `n_cells`)
+/// * `seed` - Seed for the PCA and k-means
+///
+/// ### Returns
+///
+/// Source cell of every output cell, a permutation of `0..n_cells`. Within a
+/// cluster cells keep their source order.
+pub fn auto_cell_order(
+    src: &str,
+    n_clusters: Option<usize>,
+    seed: usize,
+) -> Result<Vec<usize>, BxAtlasError> {
+    let reader = ParallelSparseReader::new(src)?;
+    let dims = reader.dims();
+    let n = dims.total_cells;
+    if !dims.cell_based || n == 0 {
+        return Err(BxAtlasError::InvalidArgument(format!(
+            "{src} is not a non-empty cell-based store"
+        )));
+    }
+    let k = n_clusters.unwrap_or(N_CLUSTERS.min(n));
+    if k == 0 || k > n {
+        return Err(BxAtlasError::InvalidArgument(format!(
+            "n_clusters must be in 1..={n}"
+        )));
+    }
+
+    // evenly spaced, so every sample of a sample-ordered source is in the fit
+    let n_fit = n.min(N_FIT_CELLS);
+    let fit: Vec<usize> = (0..n_fit).map(|i| i * n / n_fit).collect();
+    let subset = read_cell_subset(&reader, &fit)?;
+    let counts = InMemoryCounts::from_sparse(&subset, reader.target_size())?;
+    let local: Vec<usize> = (0..n_fit).collect();
+
+    let hvg = get_hvg_vst(&counts.genes(), &local, LOESS_SPAN, None, 0)?;
+    let mut genes: Vec<usize> = (0..dims.total_genes).collect();
+    // NaN (genes without counts in the fit) rank last
+    let key = |g: usize| -> f64 {
+        let v = hvg.var_std[g];
+        if v.is_nan() { f64::NEG_INFINITY } else { v }
+    };
+    genes.sort_by(|&a, &b| key(b).total_cmp(&key(a)));
+    genes.truncate(N_HVG.min(genes.len()));
+    genes.sort_unstable();
+
+    let params = SingleCellPcaParams::default();
+    let n_pcs = N_PCS.min(genes.len() - 1).min(n_fit - 1).max(1);
+    let pca = |n_pcs| {
+        pca_on_sc_sparse_stats(
+            &counts.genes(),
+            &local,
+            &genes,
+            n_pcs,
+            &params,
+            None,
+            seed,
+            0,
+        )
+    };
+    // small or low-rank experiments: retry with fewer PCs
+    let (_, loadings, _, means, sds) = match pca(n_pcs) {
+        Err(ScErrors::PcaTooFewComponents { found, .. }) if n_pcs > N_PCS_FALLBACK => {
+            pca(N_PCS_FALLBACK.min(found).max(1))?
+        }
+        res => res?,
+    };
+
+    let scores = project_all(&reader, &genes, &means, &sds, loadings.as_ref(), &params)?;
+    let (centroids, assignment) =
+        k_means_clusters(scores.as_ref(), "euclidean", k, None, seed, false)
+            .map_err(|e| BxAtlasError::Clustering(e.to_string()))?;
+
+    let rank = chain_centroids(centroids.as_ref());
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&c| rank[assignment[c]]);
+    Ok(order)
 }
 
 ///////////

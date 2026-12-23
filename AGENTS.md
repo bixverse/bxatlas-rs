@@ -41,11 +41,7 @@ and a DuckLake catalogue):
   local `SingleCells` store and the h5ad obs / var reader; `bixverse-sc` and
   `bixverse-core` (optional, `order` feature) the HVG, PCA and k-means.
   Codec bugs get fixed there, not patched over here. Both `Cargo.toml`s ask
-  for 0.13.1, which carries `CellChunkIndex::decode_gene_chunks` and is not
-  on crates.io yet. Until it is, a `[patch.crates-io]` in both `Cargo.toml`s
-  points every bixverse crate at the bixverse-rs GitHub branch
-  `feat-gene-chunk-index`. Further upstream changes go on that branch, one
-  release for all of them.
+  for the released 0.14.0 from crates.io (`StoreChunkIndex`, `u64` indptr).
 
 The on-disk layout of an experiment, still open for discussion. Shape A
 (built) shards the cell-major counts into plain v5 stores. Genes are sorted

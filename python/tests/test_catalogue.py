@@ -100,3 +100,18 @@ def test_remove_keeps_experiment_objects(setup: tuple) -> None:
     assert cat.atlas().n_cells == 17
     assert cat.register(exps[0]) == 2
     assert _snapshots(cat) == before + 2
+
+
+def test_reingested_experiment_is_refused(setup: tuple, tmp_path: Path) -> None:
+    cat, _, exps, _ = setup
+    bxatlas.ingest_h5ad(
+        tmp_path / "a.h5ad",
+        exps[0],
+        cells_per_shard=10,
+        cell_order=np.arange(23)[::-1].copy(),
+    )
+    with pytest.raises(ValueError, match="changed since registered"):
+        cat.atlas()
+    with pytest.raises(ValueError, match="changed since registered"):
+        cat.select("SELECT experiment_id, local_row FROM bxcat.cells")
+    assert cat.atlas([1]).n_cells == 17

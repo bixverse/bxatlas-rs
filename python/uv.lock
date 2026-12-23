@@ -105,6 +105,10 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+bixverse = [
+    { name = "duckdb" },
+    { name = "pyarrow" },
+]
 catalogue = [
     { name = "duckdb" },
     { name = "pyarrow" },
@@ -127,13 +131,15 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "beartype", specifier = ">=0.23.1" },
+    { name = "duckdb", marker = "extra == 'bixverse'", specifier = ">=2.0.1" },
     { name = "duckdb", marker = "extra == 'catalogue'", specifier = ">=2.0.1" },
     { name = "numpy", specifier = ">=2.4.6" },
     { name = "polars", specifier = ">=2.2.0" },
+    { name = "pyarrow", marker = "extra == 'bixverse'", specifier = ">=26.0.1" },
     { name = "pyarrow", marker = "extra == 'catalogue'", specifier = ">=26.0.1" },
     { name = "scipy", specifier = ">=1.17.1" },
 ]
-provides-extras = ["catalogue"]
+provides-extras = ["bixverse", "catalogue"]
 
 [package.metadata.requires-dev]
 dev = [

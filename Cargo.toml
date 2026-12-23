@@ -13,9 +13,9 @@ publish = false
 name = "bxatlas"
 
 [dependencies]
-bixverse-core = { version = "0.13.1", default-features = false, optional = true }
-bixverse-sc = { version = "0.13.1", default-features = false, optional = true }
-bixverse-sc-data = { version = "0.13.1", default-features = false }
+bixverse-core = { version = "0.14.0", default-features = false, optional = true }
+bixverse-sc = { version = "0.14.0", default-features = false, optional = true }
+bixverse-sc-data = { version = "0.14.0", default-features = false }
 bytes = "1.12.2"
 faer = { version = "0.24.4", default-features = false, optional = true }
 futures = "0.3.34"
@@ -44,11 +44,3 @@ codegen-units = 4
 
 [dev-dependencies]
 tempfile = "3.27.0"
-
-# Until bixverse-sc-data 0.13.1 is on crates.io.
-[patch.crates-io]
-bixverse-core = { git = "https://github.com/GregorLueg/bixverse-rs", branch = "feat-gene-chunk-index" }
-bixverse-methods = { git = "https://github.com/GregorLueg/bixverse-rs", branch = "feat-gene-chunk-index" }
-bixverse-sc = { git = "https://github.com/GregorLueg/bixverse-rs", branch = "feat-gene-chunk-index" }
-bixverse-sc-data = { git = "https://github.com/GregorLueg/bixverse-rs", branch = "feat-gene-chunk-index" }
-bixverse-sparse = { git = "https://github.com/GregorLueg/bixverse-rs", branch = "feat-gene-chunk-index" }

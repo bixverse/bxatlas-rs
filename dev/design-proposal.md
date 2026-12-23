@@ -128,7 +128,7 @@ Shape A as built: the manifest lists every shard with byte size, whole-file
 xxh3 and where its v5 tail starts. Opening a shard is two range reads (the
 128-byte header, then the tail with the offsets, library sizes and per-chunk
 checksums). Chunks come through `get_ranges` and are checked against their
-xxh3 before decode (`CellChunkIndex` in bixverse-sc-data). The tail is
+xxh3 before decode (`StoreChunkIndex` in bixverse-sc-data). The tail is
 O(cells per shard), not O(n_fragments): about 0.2 MB per 10k-cell shard.
 
 Fragment target size is unmeasured. Object stores have tens of ms to first

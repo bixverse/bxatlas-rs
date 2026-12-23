@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+    <url>
+         <loc>https://bixverse.github.io/bxatlas-rs/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://bixverse.github.io/bxatlas-rs/guide/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://bixverse.github.io/bxatlas-rs/api/atlas/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://bixverse.github.io/bxatlas-rs/api/catalogue/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://bixverse.github.io/bxatlas-rs/api/ingest/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://bixverse.github.io/bxatlas-rs/api/methods/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://bixverse.github.io/bxatlas-rs/vignettes/atlas_with_catalogue/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+    <url>
+         <loc>https://bixverse.github.io/bxatlas-rs/vignettes/pbmc_two_batches/</loc>
+         <lastmod>2026-12-23</lastmod>
+    </url>
+</urlset>

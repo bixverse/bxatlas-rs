@@ -57,16 +57,7 @@ jobs:
       # not known to round-trip. Wheels only until `maturin sdist` plus a clean
       # install has been shown to work.
       sdist: false
-      # Cross-compiled on x86_64. hdf5-static (cmake) and blosc's C++ snappy
-      # have to build for aarch64, so rehearse with a dispatch before a bump.
       linux-arm64: true
-      # hdf5-static wants cmake >= 3.26. The aarch64 cross image ships 3.22 and
-      # has python3; the x86_64 pypa image has cmake 4 and no python3.
-      before-script-linux: |
-        if command -v python3 >/dev/null; then python3 -m pip install -q 'cmake>=3.26,<4'; fi
-        hash -r
-      # blosc's snappy wants C++14; manylinux2014's aarch64 cross gcc is 4.8.
-      linux-arm64-manylinux: '2_28'
 
   # The upload lives here rather than in the reusable workflow, and has to.
   # PyPI's trusted publishing matches the OIDC token's `job_workflow_ref`, which

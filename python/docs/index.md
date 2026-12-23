@@ -1,11 +1,14 @@
 # bxatlas
 
+!!! warning "Pre-release"
+
+    The API and the on-disk layout can still change between versions. Expect to
+    re-ingest, and keep your source files.
+
 Atlas-scale, cloud-first storage for single cell counts, in Rust
 ([`bxatlas-rs`](https://github.com/bixverse/bxatlas-rs)). Tens of millions of
 cells across many datasets on S3: select remotely, analyse in place when one
 pass is enough, materialise locally when it isn't.
-
-Pre-release. The on-disk layout can still change, so expect re-ingests.
 
 ## Install
 

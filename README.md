@@ -17,13 +17,13 @@
   </a>
 </p>
 
+> **Pre-release.** The API and the on-disk layout can still change between
+> versions. Expect to re-ingest, and keep your source files.
+
 Atlas-scale, cloud-first storage for single cell counts. Think TileDB-SOMA,
 built on the bixverse v5 chunk codec: tens of millions of cells across many
 datasets on S3, selected remotely, analysed in place when one pass is enough
 and materialised locally when it isn't.
-
-Status: pre-release. The on-disk layout can still change
-(`dev/design-proposal.md`), so expect re-ingests.
 
 ## What you get
 

@@ -5,6 +5,9 @@
 //! stores: cell-major shards and one gene-major copy. [`manifest`] describes
 //! the layout, [`ingest`] writes it, [`remote`] reads one experiment and
 //! [`atlas`] many as one.
+//!
+//! Pre-release: the API and the on-disk layout can still change between
+//! versions, so expect to re-ingest.
 
 pub mod atlas;
 pub mod errors;

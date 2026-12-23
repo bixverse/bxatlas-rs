@@ -21,6 +21,7 @@ dependencies = [
 ]
 dynamic = ["version"]
 classifiers = [
+    "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
     "Programming Language :: Rust",
     "Programming Language :: Python :: Implementation :: CPython",

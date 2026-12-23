@@ -1,4 +1,5 @@
 import json
+import warnings
 from pathlib import Path
 
 import anndata as ad
@@ -160,6 +161,22 @@ def test_atlas_needs_tables(tmp_path: Path) -> None:
     (tmp_path / "exp" / "manifest.json").write_text(json.dumps(m))
     with pytest.raises(ValueError, match="re-ingest"):
         bxatlas.Atlas([tmp_path / "exp"])
+
+
+def test_atlas_warns_on_experiment_without_shared_genes(tmp_path: Path) -> None:
+    for name, genes in [("a", GENES_A), ("b", GENES_B), ("sym", ["GAPDH", "ACTB"])]:
+        _write(tmp_path / f"{name}.h5ad", genes, 5, 1)
+        bxatlas.ingest_h5ad(
+            tmp_path / f"{name}.h5ad", tmp_path / name, cells_per_shard=10
+        )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        bxatlas.Atlas([tmp_path / "a", tmp_path / "b"])
+        bxatlas.Atlas([tmp_path / "a"])
+    with pytest.warns(UserWarning, match="no gene ids in common") as caught:
+        bxatlas.Atlas([tmp_path / "a", tmp_path / "b", tmp_path / "sym"])
+    assert str(tmp_path / "sym") in str(caught[0].message)
+    assert str(tmp_path / "a") not in str(caught[0].message)
 
 
 def test_atlas_rejects_tampered_table(tmp_path: Path) -> None:

@@ -1,6 +1,7 @@
 """Atlas-scale, cloud-first storage for single cell counts."""
 
 import json
+import warnings
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -127,6 +128,7 @@ class Atlas:
         targets = {m["measurements"]["rna"]["target_size"] for m in manifests}
         if len(targets) > 1:
             raise ValueError(f"experiments differ in target size: {sorted(targets)}")
+        _warn_isolated(self._urls, vars_)
 
         # metadata of a gene comes from the first experiment that measured it
         self._genes = (
@@ -290,6 +292,36 @@ def materialise(
 
 
 @beartype
+def _warn_isolated(urls: list[str], vars_: list[pl.DataFrame]) -> None:
+    """Warn about experiments that share no gene id with any other.
+
+    Usually a sign of mixed id types (symbols against Ensembl ids), which the
+    union would keep apart without complaint.
+    """
+    if len(vars_) < 2:
+        return
+    # gene ids are unique within an experiment, so a count above 1 means shared
+    shared = (
+        pl.concat([v.select("gene_id") for v in vars_])
+        .group_by("gene_id")
+        .len()
+        .filter(pl.col("len") > 1)["gene_id"]
+        .implode()
+    )
+    isolated = [
+        url
+        for url, v in zip(urls, vars_, strict=True)
+        if not v["gene_id"].is_in(shared).any()
+    ]
+    if isolated:
+        warnings.warn(
+            f"{isolated}: no gene ids in common with the other experiments; "
+            "check that every experiment uses unversioned Ensembl ids",
+            stacklevel=3,
+        )
+
+
+@beartype
 def _column(name: str, col: tuple[str, Any]) -> pl.Series:
     """One decoded h5ad column as a polars Series; categoricals become strings."""
     kind, values = col
@@ -377,8 +409,8 @@ def ingest_h5ad(
     )
     out.joinpath(VAR_FILE).parent.mkdir(parents=True, exist_ok=True)
     tmp = out / ".ingest.bx"
-    _h5ad_to_store(h5ad, tmp, raw_slot)
     try:
+        _h5ad_to_store(h5ad, tmp, raw_slot)
         return _ingest(
             tmp,
             out,

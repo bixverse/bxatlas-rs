@@ -101,6 +101,14 @@ def test_remove_keeps_experiment_objects(setup: tuple) -> None:
     assert cat.register(exps[0]) == 2
     assert _snapshots(cat) == before + 2
 
+    # removing the newest experiment does not free its id
+    cat.remove(2)
+    assert cat.experiments()["experiment_id"].to_list() == [1]
+    assert "removed" not in cat.experiments().columns
+    assert cat.register(exps[0]) == 3
+    with pytest.raises(ValueError, match="not registered"):
+        cat.atlas([2])
+
 
 def test_reingested_experiment_is_refused(setup: tuple, tmp_path: Path) -> None:
     cat, _, exps, _ = setup
@@ -115,3 +123,12 @@ def test_reingested_experiment_is_refused(setup: tuple, tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="changed since registered"):
         cat.select("SELECT experiment_id, local_row FROM bxcat.cells")
     assert cat.atlas([1]).n_cells == 17
+
+
+def test_catalogue_path_with_quote(tmp_path: Path, setup: tuple) -> None:
+    _, _, exps, _ = setup
+    root = tmp_path / "it's here"
+    root.mkdir()
+    cat = Catalogue(root / "cat.ducklake", root / "cat_data")
+    assert cat.register(exps[1]) == 0
+    assert cat.atlas().n_cells == 17

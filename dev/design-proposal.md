@@ -216,8 +216,11 @@ dense sorted union of its experiments at open; `cells` carries
 `cell_type_ontology_term_id`, `tissue_ontology_term_id`,
 `assay_ontology_term_id`, `donor_id`, `sample_id`, nullable; the atlas still
 fetches each manifest, so no `shards` table yet. `register` and `remove` are
-one snapshot each. `select(sql)` returns an `Atlas` over the experiments the
-cells come from plus dense indices for `materialise`.
+one snapshot each. A re-ingested experiment is refused until it is removed
+and registered again, since `local_row` follows the cell order it was copied
+from, and a removed experiment's `experiment_id` is never reused.
+`select(sql)` returns an `Atlas` over the experiments the cells come from
+plus dense indices for `materialise`.
 
 Without a catalogue, `bxatlas.Atlas` builds the universe itself: it
 reads every experiment's manifest and `var.parquet` and sorts the union of
